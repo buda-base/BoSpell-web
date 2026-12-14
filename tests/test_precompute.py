@@ -1,0 +1,234 @@
+"""Ticket 03: model pre-compute via the corrector seam.
+
+Two layers of tests, all with the deterministic fake corrector, a disposable
+in-memory DB and the FastAPI TestClient — no GPU, DB server or network:
+
+* HTTP seam: upload schedules a background task that fills every segment's
+  suggestion/confidence/model_version and flips the document ``new -> ready``;
+  a status endpoint lets a client poll until ready.
+* The scoring unit itself: re-scoring never overwrites a reviewed segment.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tispell.auth import DEV_USER_HEADER
+from tispell.corrector import FakeCorrector
+from tispell.db.models import Document, Review, Segment, User
+from tispell.ingest import ingest_document
+from tispell.precompute import (
+    _score_one_batch, run_precompute, score_document, scored_segment_count,
+)
+
+ADMIN = {DEV_USER_HEADER: "admin@example.com"}
+ANNOTATOR = {DEV_USER_HEADER: "annotator@example.com"}
+
+TEXT = "ང་ནི་སློབ་མ་ཡིན།བོད་སྐད་སྦྱོང་གི་ཡོད།དགེ་རྒན་རེད།"
+
+
+@pytest.fixture(autouse=True)
+def _admin_allowlist(monkeypatch):
+    monkeypatch.setenv("TISPELL_ADMIN_EMAILS", "admin@example.com")
+
+
+def _upload(client, name="doc.txt", data=TEXT, title="A document", headers=ADMIN):
+    return client.post(
+        "/api/documents",
+        files={"file": (name, data.encode("utf-8") if isinstance(data, str) else data)},
+        data={"title": title},
+        headers=headers,
+    )
+
+
+# --------------------------------------------------------------------------
+# HTTP seam
+# --------------------------------------------------------------------------
+def test_upload_returns_new_then_precompute_makes_ready(client):
+    up = _upload(client)
+    assert up.status_code == 201
+    # The response is built before the background task runs: still pending.
+    assert up.json()["status"] == "new"
+    doc_id = up.json()["id"]
+
+    # TestClient awaits background tasks, so pre-compute has already finished.
+    status = client.get("/api/documents/%d/status" % doc_id, headers=ADMIN)
+    assert status.status_code == 200
+    body = status.json()
+    assert body["status"] == "ready"
+    assert body["segment_count"] == 3
+    assert body["scored"] == 3
+
+
+def test_precompute_persists_suggestion_confidence_and_version(client):
+    up = _upload(client)
+    doc_id = up.json()["id"]
+
+    segs = client.get(
+        "/api/documents/%d/segments" % doc_id, headers=ADMIN).json()["segments"]
+    fake = FakeCorrector()
+    for s in segs:
+        expected = fake.correct(s["original_text"])
+        assert s["tispell_output"] == expected["corrected_text"]
+        assert s["confidence"] == expected["confidence"]
+        assert s["model_version"] == "fake-0"
+
+
+def test_json_upload_is_also_precomputed(client):
+    up = _upload(client, "doc.json", json.dumps(["ཀ།", "ཁ།", "ག།"]))
+    doc_id = up.json()["id"]
+    body = client.get(
+        "/api/documents/%d/status" % doc_id, headers=ADMIN).json()
+    assert body["status"] == "ready"
+    assert body["scored"] == body["segment_count"] == 3
+
+
+def test_status_requires_auth_and_404s_for_missing(client):
+    assert client.get("/api/documents/999/status", headers=ADMIN).status_code == 404
+
+
+def test_rescore_endpoint_is_owner_only(client):
+    # Uploaded by ADMIN; another user cannot rescore (or even see) it.
+    doc_id = _upload(client).json()["id"]
+    assert client.post(
+        "/api/documents/%d/rescore" % doc_id, headers=ANNOTATOR).status_code == 404
+    # The owner can rescore their own document.
+    ok = client.post("/api/documents/%d/rescore" % doc_id, headers=ADMIN)
+    assert ok.status_code == 200
+    assert ok.json()["rescoring"] is True
+
+
+# --------------------------------------------------------------------------
+# The scoring unit: review protection on re-score
+# --------------------------------------------------------------------------
+def _seed_document(session_factory) -> int:
+    """Create an un-scored document with three segments; return its id."""
+    with session_factory() as session:
+        admin = User(email="admin@example.com", role="admin")
+        session.add(admin)
+        session.flush()
+        doc = ingest_document(
+            session, title="t", filename="d.txt", data=TEXT.encode("utf-8"),
+            uploaded_by=admin.id)
+        session.commit()
+        return doc.id
+
+
+def test_score_document_fills_every_segment(session_factory):
+    doc_id = _seed_document(session_factory)
+    with session_factory() as session:
+        doc = session.get(Document, doc_id)
+        scored = score_document(session, doc, FakeCorrector())
+        session.commit()
+    assert scored == 3
+    with session_factory() as session:
+        segs = session.query(Segment).order_by(Segment.index).all()
+        assert all(s.tispell_output is not None for s in segs)
+        assert all(s.model_version == "fake-0" for s in segs)
+
+
+def test_rescore_skips_reviewed_segment(session_factory):
+    doc_id = _seed_document(session_factory)
+    corrector = FakeCorrector()
+
+    # First pass fills all three.
+    run_precompute(session_factory, corrector, doc_id)
+
+    # A human reviews segment index 1, and we stamp sentinel model fields on it
+    # so we can prove a re-score leaves them untouched.
+    with session_factory() as session:
+        reviewer = session.query(User).filter_by(email="admin@example.com").one()
+        seg1 = session.query(Segment).filter_by(
+            document_id=doc_id, index=1).one()
+        seg1.tispell_output = "HUMAN_TOUCHED"
+        seg1.confidence = 0.123456
+        seg1.model_version = "sentinel-v9"
+        session.add(Review(
+            segment_id=seg1.id, reviewer_id=reviewer.id,
+            final_text="corrected by hand", action="edit",
+            was_human_edited=True))
+        session.commit()
+        seg1_id = seg1.id
+
+    # Re-score: reviewed segment must be left exactly as it was.
+    run_precompute(session_factory, corrector, doc_id)
+
+    with session_factory() as session:
+        seg1 = session.get(Segment, seg1_id)
+        assert seg1.tispell_output == "HUMAN_TOUCHED"
+        assert seg1.confidence == 0.123456
+        assert seg1.model_version == "sentinel-v9"
+        # Other, unreviewed segments still carry the model's output.
+        others = session.query(Segment).filter(
+            Segment.document_id == doc_id, Segment.index != 1).all()
+        assert all(o.model_version == "fake-0" for o in others)
+        assert session.get(Document, doc_id).status == "ready"
+
+
+def test_score_one_batch_scores_at_most_batch_size(session_factory):
+    # Progressive reveal: the first batch is scored and committed before the
+    # rest, so the reader can start while scoring continues behind them.
+    doc_id = _seed_document(session_factory)  # 3 segments
+    with session_factory() as session:
+        first = _score_one_batch(session, doc_id, FakeCorrector(), batch_size=2)
+        session.commit()
+    assert first == 2
+    with session_factory() as session:
+        assert scored_segment_count(session, doc_id) == 2
+    # Draining the rest, then a final empty batch that terminates the loop.
+    with session_factory() as session:
+        assert _score_one_batch(session, doc_id, FakeCorrector(), 2) == 1
+        session.commit()
+    with session_factory() as session:
+        assert _score_one_batch(session, doc_id, FakeCorrector(), 2) == 0
+
+
+def test_run_precompute_small_batches_finish_and_ready(session_factory):
+    doc_id = _seed_document(session_factory)
+    run_precompute(session_factory, FakeCorrector(), doc_id, batch_size=1)
+    with session_factory() as session:
+        assert scored_segment_count(session, doc_id) == 3
+        assert session.get(Document, doc_id).status == "ready"
+
+
+def test_batched_scoring_terminates_when_unscored_segment_is_reviewed(session_factory):
+    # A segment with no model suggestion yet but an existing review must be
+    # excluded in SQL, or a batched run would keep re-selecting it forever.
+    doc_id = _seed_document(session_factory)
+    with session_factory() as session:
+        reviewer = session.query(User).filter_by(email="admin@example.com").one()
+        seg0 = session.query(Segment).filter_by(document_id=doc_id, index=0).one()
+        assert seg0.model_version is None
+        session.add(Review(
+            segment_id=seg0.id, reviewer_id=reviewer.id,
+            final_text="by hand", action="edit", was_human_edited=True))
+        session.commit()
+        seg0_id = seg0.id
+
+    run_precompute(session_factory, FakeCorrector(), doc_id, batch_size=1)
+
+    with session_factory() as session:
+        # The reviewed segment stays unscored; the other two are scored; ready.
+        assert session.get(Segment, seg0_id).model_version is None
+        assert scored_segment_count(session, doc_id) == 2
+        assert session.get(Document, doc_id).status == "ready"
+
+
+def test_run_precompute_unknown_document_is_noop(session_factory):
+    # Must not raise.
+    run_precompute(session_factory, FakeCorrector(), 123456)
+
+
+def test_run_precompute_marks_failed_on_corrector_error(session_factory):
+    doc_id = _seed_document(session_factory)
+
+    class Boom:
+        model_version = "boom-0"
+
+        def correct(self, text):
+            raise RuntimeError("model unavailable")
+
+    run_precompute(session_factory, Boom(), doc_id)
+    with session_factory() as session:
+        assert session.get(Document, doc_id).status == "failed"

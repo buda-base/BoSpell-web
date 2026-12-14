@@ -1,0 +1,21 @@
+# TiSpell v2 backend (annotation platform) — runtime + test deps.
+# Kept separate from requirements.txt (the ML model training deps) so the two
+# never collide. Install with:  pip install -r requirements-webapp.txt
+fastapi>=0.110
+uvicorn[standard]>=0.27
+SQLAlchemy>=2.0
+psycopg2-binary>=2.9   # Postgres driver (prod/dev); SQLite is used in tests
+python-multipart>=0.0.9  # multipart/form-data file uploads
+httpx>=0.27            # required by fastapi.testclient.TestClient; Auth0 token calls
+authlib>=1.3           # Auth0 OAuth (Authorization Code) flow (legacy fallback)
+itsdangerous>=2.1      # signs the session cookie (starlette SessionMiddleware)
+PyJWT[crypto]>=2.8     # verify Auth0 SPA access tokens (Bearer) via tenant JWKS
+pytest>=8.0
+
+# Free-cleaner particle correction (POST /api/rules/check). The org's own
+# tibetan-particles package, installed from this same repo's particles branch;
+# it pulls in botok (pure-Python, no Rust toolchain) automatically. The backend
+# degrades to normalization-only if this is absent, so it is safe to omit in an
+# offline/air-gapped build. Pin @<commit-sha> instead of the branch for a
+# reproducible build.
+tibetan-particles @ git+https://github.com/WeBuddhist/Tispell.git@particles-and-guards#subdirectory=packages/tibetan-particles

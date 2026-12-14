@@ -1,0 +1,1119 @@
+/* TiSpell v2 — app styles (TICKET 10: homepage + pool).
+   Design tokens on :root with a dark-mode override, so the whole app reads as
+   one system in both themes. Layout is plain fl/grid — no UI framework. */
+
+/* Off-white canvas with a deep maroon brand — warm, calm, and legible for long
+   reading sessions. A warm dark variant keeps dark-OS users coherent. */
+:root {
+  --bg: #f7f3ee;
+  --surface: #fbf7f1;
+  --surface-2: #f1eae0;
+  --border: #e5dccf;
+  --text: #2a211c;
+  --text-muted: #6d6159;
+  --text-faint: #9c9089;
+  --brand: #15502f;
+  --brand-ink: #f3fbf6;
+  --brand-soft: #d8ebde;
+  --accent: #2f7d53;
+  --accent-soft: #e3f0e8;
+  --warn: #9a5a1a;
+  --warn-soft: #f7ead6;
+  --track: #ebe3d8;
+  --shadow: 0 1px 2px rgba(74, 44, 40, 0.05), 0 8px 24px rgba(74, 44, 40, 0.08);
+  --radius: 14px;
+  --radius-sm: 10px;
+  --maxw: 1120px;
+  /* WeBuddhist house type: Literata serif for display, Source Sans 3 for UI,
+     Noto Serif Tibetan for བོད་ཡིག. */
+  --font-sans: "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-serif: "Literata", Georgia, "Times New Roman", serif;
+  --font-tibetan: "Noto Serif Tibetan", "Jomolhari", "Kailasa", serif;
+}
+
+/* Off-white is the single, intended look — we do NOT auto-switch to a dark
+   theme on prefers-color-scheme, so the app always reads as the warm, calm
+   maroon-on-cream design regardless of the OS/browser setting. */
+:root { color-scheme: light; }
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Display headings use the serif, the WeBuddhist signature. */
+.landing-hero h1, .section-head h2, .try-head h2, .auth-title,
+.review-doc-title, .admin-title, .brand, .empty-title {
+  font-family: var(--font-serif);
+}
+
+.app-shell { min-height: 100vh; }
+
+/* ---- Top bar ---- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 0.85rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 700;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #3fa06a));
+  color: var(--brand-ink);
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 1rem;
+}
+.topbar-right { display: flex; align-items: center; gap: 0.75rem; }
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.3rem 0.3rem 0.3rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+.avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+}
+.role-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-faint);
+}
+.role-badge.admin { background: var(--brand-soft); color: var(--brand); }
+
+/* ---- Layout ---- */
+.page {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+.hero { margin: 0.5rem 0 1.75rem; }
+.hero h1 {
+  margin: 0 0 0.35rem;
+  font-size: 1.9rem;
+  letter-spacing: -0.02em;
+}
+.hero p { margin: 0; color: var(--text-muted); font-size: 1.02rem; }
+
+.section { margin-top: 1.25rem; }
+/* The first (usually only) section sits right under the workspace padding — no
+   extra 2rem gap stacked on top of it. */
+.workspace > .section:first-child,
+.workspace > section.section:first-of-type { margin-top: 0; }
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.9rem;
+}
+/* The "N total" count pushes to the right; the toggle + title stay together. */
+.section-head .count { margin-left: auto; }
+.section-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: -0.01em;
+}
+.section-head .count {
+  font-size: 0.85rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Cards ---- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.card-pad { padding: 1.1rem 1.25rem; }
+
+.resume-card {
+  background: linear-gradient(135deg, var(--brand-soft), var(--surface) 70%);
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border));
+  border-radius: var(--radius);
+  padding: 1.25rem 1.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+.resume-card .eyebrow {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brand);
+  margin-bottom: 0.35rem;
+}
+.resume-card .doc-title { font-size: 1.15rem; font-weight: 650; margin-bottom: 0.5rem; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.9rem;
+}
+
+.doc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.05rem 1.15rem;
+}
+.doc-card .doc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.doc-card .doc-title {
+  font-weight: 600;
+  font-size: 1rem;
+  line-height: 1.3;
+  word-break: break-word;
+}
+.doc-meta { font-size: 0.8rem; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+/* ---- Status pills ---- */
+.pill {
+  flex: none;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.pill.done { background: var(--accent-soft); color: var(--accent); }
+.pill.progress { background: var(--brand-soft); color: var(--brand); }
+.pill.ready { background: var(--surface-2); color: var(--text-muted); }
+.pill.pending { background: var(--warn-soft); color: var(--warn); }
+.pill.held { background: var(--warn-soft); color: var(--warn); }
+
+/* ---- Progress bar ---- */
+.progress-row { display: flex; flex-direction: column; gap: 0.35rem; }
+.progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transition: width 0.3s ease;
+}
+.progress-fill.done { background: var(--accent); }
+.progress-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Buttons ---- */
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.55rem 1rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: transform 0.05s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: 0.55; cursor: progress; }
+.btn.primary {
+  background: var(--brand);
+  color: var(--brand-ink);
+  border-color: transparent;
+}
+.btn.primary:hover { background: color-mix(in srgb, var(--brand) 88%, #000); }
+.btn.ghost { background: transparent; }
+.btn.ghost:hover { background: var(--surface-2); }
+.btn.sm { padding: 0.4rem 0.75rem; font-size: 0.82rem; }
+.btn.danger { background: transparent; color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.btn.danger:hover { background: var(--warn-soft); }
+.card-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+
+.link-btn {
+  appearance: none;
+  border: none;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.link-btn:hover { text-decoration: underline; }
+
+/* ---- Empty / states ---- */
+.empty {
+  padding: 2rem 1.25rem;
+  text-align: center;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.empty .emoji { font-size: 1.6rem; display: block; margin-bottom: 0.4rem; }
+
+.banner {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.9rem;
+  margin-bottom: 1rem;
+}
+.banner.error { background: var(--warn-soft); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); }
+
+.center-note {
+  max-width: 420px;
+  margin: 5rem auto;
+  text-align: center;
+  color: var(--text-muted);
+  font-family: system-ui, sans-serif;
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--track) 37%, var(--surface-2) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.3s ease infinite;
+  border-radius: var(--radius);
+  height: 128px;
+}
+@keyframes shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (max-width: 560px) {
+  .topbar-inner { padding: 0.75rem 1rem; }
+  .user-chip .user-email { display: none; }
+  .hero h1 { font-size: 1.55rem; }
+}
+
+/* ---- Review screen (ticket 09) ------------------------------------------ */
+.review-wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+.review-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.review-doc-title { font-weight: 600; flex: 1; }
+.review-progress { color: var(--text-muted); font-size: 0.9rem; }
+.review-track {
+  height: 6px;
+  background: var(--track);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 1rem;
+}
+.review-card { padding: 1.25rem 1.25rem 1.5rem; }
+.seg-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  margin: 0.75rem 0 0.25rem;
+}
+.seg-label:first-child { margin-top: 0; }
+.confidence { text-transform: none; letter-spacing: 0; color: var(--text-muted); }
+.seg-text {
+  padding: 0.5rem 0.65rem;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  line-height: 1.9;
+}
+.tib {
+  font-family: var(--font-tibetan);
+  font-size: 1.5rem;
+}
+.tib.muted { color: var(--text-faint); font-size: 1rem; font-family: var(--font-sans); }
+.diff-ins {
+  text-decoration: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.diff-del {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.seg-answered {
+  margin-top: 0.9rem;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.edit-box, .flag-box { margin-top: 1rem; }
+.edit-area {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--brand);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
+}
+.edit-actions, .flag-reasons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 0.6rem; }
+.flag-prompt { color: var(--text-muted); font-size: 0.9rem; }
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 1.25rem 0 0.5rem;
+}
+.review-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 1rem;
+}
+.legend { color: var(--text-faint); font-size: 0.82rem; text-align: center; flex: 1; }
+kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75em;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  margin-right: 5px;
+}
+
+/* ---- Upload card (paste / file) ----------------------------------------- */
+.upload-card { padding: 1rem 1.25rem; }
+.upload-tabs { display: flex; gap: 4px; margin-bottom: 0.9rem; }
+.upload-tabs .tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.upload-tabs .tab.active { background: var(--brand-soft); color: var(--brand); }
+.upload-form { display: flex; flex-direction: column; gap: 10px; }
+.upload-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
+  line-height: 1.8;
+}
+.upload-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.text-input {
+  flex: 1 1 200px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+/* ---- Review: document / book view --------------------------------------- */
+.review-wrap.book {
+  max-width: 1200px;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding-bottom: 0;
+}
+.book-pane {
+  flex: 1;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.5rem 1.75rem;
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow);
+}
+.book-text {
+  margin: 0;
+  line-height: 2.3;
+  font-size: 1.45rem;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.book-text .seg {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 1px;
+  transition: background 0.1s ease;
+}
+.book-text .seg:hover { background: var(--surface-2); }
+.book-text .seg.reviewed { border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.book-text .seg.edited { border-bottom: 2px solid var(--accent); }
+.book-text .seg.flagged {
+  color: var(--warn);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--warn) 60%, transparent);
+}
+.book-text .seg.current {
+  background: var(--brand-soft);
+  box-shadow: inset 0 -2px 0 var(--brand);
+  border-radius: 4px;
+}
+.book-text .syl {
+  display: inline;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  line-height: inherit;
+  cursor: pointer;
+}
+.book-text .syl:hover { background: var(--surface-2); border-radius: 4px; }
+.syl-change {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.syl-change.edit { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
+.syl-change.keep { background: var(--warn-soft); color: var(--warn); }
+.syl-change.accept, .syl-change.accepted { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.change-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.change-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.change-from { color: var(--warn); }
+.change-to { color: var(--accent); }
+.review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 1rem;
+  align-items: start;
+}
+.review-layout .book-pane { margin-bottom: 1rem; }
+.review-panel {
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  margin: 0 0 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+@media (max-width: 900px) {
+  .review-layout { grid-template-columns: 1fr; }
+  .review-panel { position: static; max-height: none; }
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 0.5rem;
+}
+.panel-head .seg-label { margin: 0; }
+.panel-head .seg-answered { margin: 0 0 0 auto; }
+.panel-diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.diff-arrow { color: var(--text-faint); margin: 0 6px; font-size: 1.2rem; }
+
+/* ---- Export controls ---------------------------------------------------- */
+.review-top { flex-wrap: wrap; }
+.review-export { display: flex; gap: 6px; }
+.home-export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0.25rem 0 1rem; }
+
+/* Home: your documents on the left, In progress on the side. */
+.home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 1.5rem;
+  align-items: start;
+}
+.home-side { position: sticky; top: 1rem; }
+.home-side .grid { grid-template-columns: 1fr; }
+.home-side .card-actions { flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .home-grid { grid-template-columns: 1fr; }
+  .home-side { position: static; }
+}
+
+/* Review side panel: each change is a small card with its buttons underneath. */
+.review-layout { grid-template-columns: minmax(0, 1fr) 380px; }
+.change-list { gap: 12px; }
+.change-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.change-row .tib { font-size: 1.35rem; text-align: center; }
+.change-row .diff-arrow { color: var(--text-faint); }
+.change-row .btn { grid-row: 2; }
+.change-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.change-actions .btn { flex: 1; }
+
+.popover-backdrop { position: fixed; inset: 0; z-index: 40; }
+.popover {
+  position: fixed;
+  z-index: 41;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 36px rgba(74, 44, 40, 0.22);
+}
+.popover-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 0.7rem; }
+.popover-choice .tib { font-size: 1.3rem; }
+.popover .edit-actions { display: flex; gap: 8px; margin-top: 0.6rem; }
+.change-row.open { border-color: var(--accent); }
+.change-row.keep .change-to { color: var(--text-faint); text-decoration: line-through; }
+.change-row.keep .change-from { color: var(--warn); }
+.popover .flag-prompt { margin: 0 0 0.5rem; line-height: 1.4; font-size: 0.85rem; color: var(--text-muted); }
+.popover .edit-area { display: block; margin: 0; line-height: 1.6; }
+.popover .edit-actions { margin-top: 0.75rem; }
+
+/* Highlights on the text. Must out-rank `.book-text .syl` (plain text buttons). */
+.book-text .syl.syl-change { padding: 0 2px; border-radius: 4px; }
+.book-text .syl.syl-change.open { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.book-text .syl.syl-change.accept { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.book-text .syl.syl-change.keep { background: var(--warn-soft); color: var(--warn); }
+.book-text .syl.syl-change.edit { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
+.book-text .syl.syl-change:hover { filter: brightness(0.95); }
+
+/* Adjacent flagged syllables merge into ONE continuous highlight: square off the
+   inner corners and drop the inner padding so neighbours touch seamlessly. A
+   "bridge" is the separator (tsheg/shad) between two flags, painted to match. */
+.book-text .syl.syl-change.run-start { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 0; }
+.book-text .syl.syl-change.run-mid { border-radius: 0; padding-left: 0; padding-right: 0; }
+.book-text .syl.syl-change.run-end { border-top-left-radius: 0; border-bottom-left-radius: 0; padding-left: 0; }
+.book-text .syl-bridge { padding: 0; }
+.book-text .syl-bridge.open { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.book-text .syl-bridge.accept { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.book-text .syl-bridge.keep { background: var(--warn-soft); color: var(--warn); }
+.book-text .syl-bridge.edit { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
+
+/* Text and changes sit side by side and scroll on their own, so they stay together. */
+.review-wrap.book { height: 100vh; min-height: 0; padding-bottom: 1rem; }
+.review-layout { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.review-layout .book-pane { overflow-y: auto; margin-bottom: 0; }
+.review-layout .review-panel {
+  position: static;
+  max-height: none;
+  height: 100%;
+  margin: 0;
+  overflow-y: auto;
+}
+/* The syllable whose editor/popover is open right now reads as clearly "picked
+   up": a filled brand highlight + ring, sitting above its neighbours. Works for
+   a plain syllable being edited and for a flagged one under review (even inside
+   a merged run — the ring wraps just the active one). */
+.book-text .syl.selected,
+.book-text .syl.syl-change.selected {
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-radius: 5px;
+  box-shadow: 0 0 0 2px var(--brand);
+  padding: 0 2px;
+  position: relative;
+  z-index: 1;
+}
+.book-text .syl.syl-change.focus:not(.selected) { outline: 2px solid var(--brand); outline-offset: 1px; }
+.change-row.focus { border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 25%, transparent); }
+.change-row { cursor: pointer; }
+@media (max-width: 900px) {
+  .review-wrap.book { height: auto; }
+  .review-layout .book-pane, .review-layout .review-panel { height: auto; overflow: visible; }
+}
+
+/* Changes sit in a margin beside their own line; the whole page scrolls as one. */
+.review-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.review-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 1rem;
+  align-items: start;
+}
+.review-cols .book-pane { overflow: visible; margin-bottom: 1rem; }
+.margin-col { position: relative; }
+.margin-list { position: relative; }
+.margin-card {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition: top 0.12s ease;
+}
+.review-hint { margin: 0 0 0.5rem; font-size: 0.85rem; }
+
+/* While the model is still preparing the first suggestions, the whole text
+   area dims under a translucent gray veil with a spinner hovering over it. It
+   lifts as soon as the first results are ready, so the reader can start. */
+.review-scroll { position: relative; }
+
+/* While scoring, dim the whole document (every line, however far it scrolls)
+   and float a spinner that stays centred in view. Dimming the content itself —
+   rather than laying an absolute veil over the scroll box — is what makes the
+   translucency cover ALL the text, not just the first screenful. */
+.review-cols.dimmed {
+  /* Readable while scoring — soft, not washed out. The point is "working, hold
+     on", not "invisible". */
+  opacity: 0.62;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 0.3s ease;
+}
+.prep-float {
+  position: sticky;
+  top: 42vh;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  height: 0;            /* takes no layout space; content sits behind it */
+  pointer-events: none;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.prep-spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--text-muted) 25%, transparent);
+  border-top-color: var(--text-muted);
+  animation: prepare-spin 0.75s linear infinite;
+}
+.prep-spinner.small { width: 15px; height: 15px; border-width: 2px; }
+@keyframes prepare-spin { to { transform: rotate(360deg); } }
+
+/* A small inline error under the sidebar actions (e.g. wrong file type). */
+.side-error { font-size: 0.8rem; color: #b91c1c; padding: 0 6px; }
+
+/* The document list in the sidebar (Grammarly-style "Pages"). */
+.side-section-head { font-weight: 600; padding-top: 0.25rem; padding-bottom: 0.1rem; }
+.side-doc-list { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+.side-doc-row {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+.side-doc-row:hover { background: var(--surface-2); }
+.side-doc-row.active { background: var(--brand-soft); }
+.side-doc {
+  flex: 1;
+  min-width: 0;
+  padding: 0.4rem 0.4rem 0.4rem 1.4rem;
+  font-size: 0.9rem;
+  background: transparent;
+}
+.side-doc:hover { background: transparent; }
+.side-doc .side-doc-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+.side-doc-row.active .side-doc-title { color: var(--text); font-weight: 500; }
+.side-doc-del {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  line-height: 1;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.side-doc-row:hover .side-doc-del,
+.side-doc-row.active .side-doc-del { opacity: 1; }
+.side-doc-del:hover { background: #fde2e2; color: #b91c1c; }
+
+/* Branded sign-in page. */
+.auth-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  padding: 1.5rem;
+}
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 2rem;
+  box-shadow: 0 4px 24px rgba(0,0,0,0.05);
+  text-align: center;
+}
+.auth-brand { justify-content: center; margin-bottom: 1.25rem; }
+.auth-title { font-size: 1.5rem; margin: 0 0 0.4rem; color: var(--text); }
+.auth-sub { color: var(--text-muted); font-size: 0.95rem; margin: 0 0 1.5rem; }
+.auth-form { display: flex; flex-direction: column; gap: 0.5rem; text-align: left; }
+.auth-label { font-size: 0.85rem; color: var(--text-muted); }
+.auth-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.auth-btn { width: 100%; margin-top: 0.4rem; }
+.auth-hint { font-size: 0.8rem; color: var(--text-faint); margin: 0.75rem 0 0; }
+.auth-switch { align-self: center; font-size: 0.85rem; margin-top: 0.3rem; }
+.auth-back { display: inline-block; margin-top: 1.25rem; font-size: 0.85rem; }
+
+/* Public landing page. */
+.landing { min-height: 100vh; background: var(--bg); }
+.landing-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.5rem;
+  max-width: 980px;
+  margin: 0 auto;
+}
+.landing-main { max-width: 820px; margin: 0 auto; padding: 1rem 1.5rem 4rem; }
+.landing-hero { text-align: center; padding: 3rem 0 2rem; }
+.landing-hero h1 {
+  font-size: clamp(2.4rem, 5vw, 3.4rem);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  margin: 0 0 1.1rem;
+  color: var(--text);
+}
+.hero-accent { color: var(--brand); font-style: italic; }
+.landing-sub { font-size: 1.1rem; line-height: 1.6; color: var(--text-muted); max-width: 40rem; margin: 0 auto; }
+.landing-cta { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; margin-top: 1.5rem; }
+.landing-try {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 1.5rem;
+}
+.try-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.9rem; flex-wrap: wrap; }
+.try-head h2 { font-size: 1.15rem; margin: 0; }
+.try-badge { font-size: 0.75rem; color: var(--text-muted); background: var(--surface-2); padding: 0.25rem 0.6rem; border-radius: 999px; }
+.try-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1.25rem;
+  resize: vertical;
+}
+.try-actions { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.85rem; }
+.try-result { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+.try-result-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.6rem; }
+.try-tag { font-size: 0.8rem; font-weight: 600; padding: 0.2rem 0.6rem; border-radius: 999px; }
+.try-tag.changed { background: #fde7c9; color: #92591a; }
+.try-tag.clean { background: #d8efd8; color: #2f6b34; }
+.try-output { font-size: 1.4rem; line-height: 1.9; color: var(--text); margin: 0; }
+.try-note { margin-top: 1.25rem; font-size: 0.85rem; }
+.linklike {
+  background: none; border: none; padding: 0; color: var(--brand, #7a1f2b);
+  font: inherit; cursor: pointer; text-decoration: underline;
+}
+
+/* Collapsible sidebar. */
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 2px 0; }
+
+/* Show/hide-panel toggle. Lives in the sidebar brand row when open, and inline
+   in each screen's header when the panel is collapsed. */
+.panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.panel-toggle:hover { background: var(--surface-2); color: var(--text); }
+/* The header variant sits just left of the page title when collapsed. */
+.panel-toggle-header { margin-right: 10px; border-color: var(--border); align-self: center; }
+.panel-toggle-header:hover { border-color: color-mix(in srgb, var(--brand) 35%, var(--border)); }
+
+/* Admin link, pinned to the account area at the bottom of the sidebar. */
+.side-admin-link {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.side-admin-link:hover { background: var(--surface-2); color: var(--text); }
+.side-admin-link.active { background: var(--brand-soft); color: var(--text); border-color: var(--brand-soft); }
+.side-admin-icon { font-size: 1rem; }
+
+/* Admin training-data page. */
+.admin-lede { max-width: 48rem; margin: 0 0 1.25rem; }
+.admin-hint { margin-top: 0.75rem; }
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1.5rem;
+  max-width: 48rem;
+}
+.admin-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 1rem 1.1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.admin-tile-value { font-size: 1.75rem; font-weight: 600; color: var(--text); }
+.admin-tile-label { font-size: 0.85rem; color: var(--text-muted); }
+
+.admin-reviewers { margin-top: 2rem; max-width: 48rem; }
+.admin-reviewers h3 { font-size: 1rem; margin: 0 0 0.75rem; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.admin-table th, .admin-table td {
+  text-align: left;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.admin-table th { color: var(--text-muted); font-weight: 500; }
+.admin-table td { color: var(--text); }
+.admin-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* The review editor sits in the same shell as the home, next to the sidebar. */
+.shell > .review-wrap.book,
+.review-wrap.book.review-main {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  height: auto;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 1.25rem 1.5rem;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+/* Sidebar actions: New document (primary) + Upload (secondary). */
+.side-action {
+  width: 100%;
+  justify-content: center;
+  margin-bottom: 0.5rem;
+}
+
+/* Blank compose page (Grammarly "New doc"): a clean, centered writing area that
+   lives in the same shell as the home and review screens. */
+.compose-main { display: flex; flex-direction: column; }
+.compose-top {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.compose-doc-title { font-size: 1.1rem; font-weight: 600; color: var(--text); }
+.compose-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.compose-area {
+  flex: 1;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  min-height: 60vh;
+  border: none;
+  outline: none;
+  resize: none;
+  font-size: 1.15rem;
+  line-height: 2;
+  background: transparent;
+  color: var(--text);
+  box-sizing: border-box;
+}
+.compose-area::placeholder { color: var(--text-faint); }
+@media (max-width: 900px) {
+  .review-cols { grid-template-columns: 1fr; }
+  .margin-card { position: static; }
+  .margin-col { height: auto !important; }
+}
+
+/* One column: the text, with a popover on each change. */
+.review-wrap.book { max-width: 880px; }
+.review-cols { grid-template-columns: 1fr; }
+.review-jump { display: flex; gap: 6px; }
+.popover-count { flex-basis: 100%; font-size: 0.78rem; color: var(--text-muted); }
+
+/* Hover popovers must not block the pointer between the word and the popover. */
+.popover { margin-top: 0; }
+
+/* App shell: sidebar + workspace (inspired by docs/inspiration/*) */
+.shell { display: flex; gap: 14px; height: 100vh; padding: 14px; box-sizing: border-box; background: var(--bg); }
+.sidebar {
+  width: 260px; flex: none; display: flex; flex-direction: column; gap: 12px;
+  padding: 14px; box-sizing: border-box; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+}
+/* Brand mark lines up flush with the New document button and the doc list
+   below it — one shared left edge down the whole panel. */
+.sidebar .brand { padding: 0; }
+.import-btn { width: 100%; justify-content: center; padding: 0.6rem 0.9rem; border-radius: 10px; }
+.side-nav { display: flex; flex-direction: column; gap: 2px; }
+.side-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 0.55rem 0.75rem; border: 0; border-radius: 10px; cursor: pointer;
+  background: transparent; color: var(--text); font: inherit; text-align: left;
+}
+.side-link:hover { background: var(--brand-soft); }
+.side-link.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.side-count { font-size: 0.8rem; color: var(--text-muted); }
+.side-spacer { flex: 1; }
+.side-export { display: flex; flex-direction: column; gap: 6px; }
+.side-export .btn { justify-content: flex-start; }
+/* Compact account card: one tight row (avatar · email · role), then Log out. */
+.side-user {
+  display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border);
+}
+.side-user-main { display: flex; align-items: center; gap: 7px; }
+.side-user .avatar { width: 26px; height: 26px; font-size: 0.7rem; flex: none; }
+.side-user .user-name {
+  flex: 1; min-width: 0; font-size: 0.82rem; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.side-user .role-badge { flex: none; }
+/* The admin badge doubles as the link to the admin page. Keep the badge's own
+   type scale (don't inherit the card's font size) — just reset button chrome. */
+.role-badge-link { border: none; cursor: pointer; font-family: inherit; line-height: 1.4; transition: filter 0.12s ease; }
+.role-badge-link:hover { filter: brightness(0.94); }
+.role-badge-link.active { outline: 2px solid var(--brand); outline-offset: 1px; }
+.side-logout {
+  width: 100%; justify-content: center;
+  font-size: 0.8rem; padding-top: 0.35rem; padding-bottom: 0.35rem;
+}
+.workspace {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 1.25rem 2rem 1.5rem; box-sizing: border-box;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+}
+/* Cap and centre the page content so wide screens read as intentional margins
+   rather than content stranded against a big empty right side. */
+.workspace > .section,
+.workspace > .banner,
+.workspace > .admin-lede { max-width: 1040px; margin-left: auto; margin-right: auto; width: 100%; }
+.workspace .hero { margin-top: 0; }
+.workspace .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+@media (max-width: 760px) {
+  .shell { flex-direction: column; height: auto; }
+  .sidebar { width: auto; }
+}

@@ -1,0 +1,26 @@
+dataset/
+weights/
+pretrained_models/
+exports/
+venv/
+.env
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.pth
+*.safetensors
+*.csv
+*.parquet
+.DS_Store
+wandb/
+logs/
+*.log
+*.bak
+dataset/synthetic_v1/
+
+# Local SQLite databases (may hold uploaded documents)
+*.db

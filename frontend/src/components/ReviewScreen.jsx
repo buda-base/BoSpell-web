@@ -1,0 +1,853 @@
+// Review is syllable by syllable. The model still runs per sentence on the
+// server; this screen only asks about the syllables it changed, and lets you
+// correct a syllable it left alone.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  getDocumentSegments, submitReview, clearReview,
+  getRecombined, downloadText,
+} from "../api/client";
+import { downloadDocx } from "../api/docx";
+import Sidebar from "./Sidebar";
+import { useSidebar, PanelToggle } from "../ui/sidebarState";
+
+const BREAKS = new Set(["་", "།", "༔", "༎", " ", "\t", "\n"]);
+
+function computeDiff(a, b) {
+  if (a === b) return [{ type: "equal", text: a }];
+  const n = a.length;
+  const m = b.length;
+  if (n * m > 250000) return [{ type: "del", text: a }, { type: "ins", text: b }];
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const parts = [];
+  const push = (type, ch) => {
+    const last = parts[parts.length - 1];
+    if (last && last.type === type) last.text += ch;
+    else parts.push({ type, text: ch });
+  };
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { push("equal", a[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { push("del", a[i]); i++; }
+    else { push("ins", b[j]); j++; }
+  }
+  while (i < n) { push("del", a[i]); i++; }
+  while (j < m) { push("ins", b[j]); j++; }
+  return parts;
+}
+
+function widen(text, start, end) {
+  let a = start;
+  let b = end;
+  while (a > 0 && !BREAKS.has(text[a - 1])) a -= 1;
+  while (b < text.length && !BREAKS.has(text[b])) b += 1;
+  if (b < text.length && (text[b] === "་" || text[b] === "།" || text[b] === "༔")) b += 1;
+  return [a, b];
+}
+
+// One model edit, widened to the whole syllable (tsheg included).
+export function syllableChanges(original, suggestion) {
+  const a = String(original || "").replace(/\n+$/, "");
+  const b = String(suggestion == null ? original : suggestion).replace(/\n+$/, "");
+  if (a.replace(/\s+/g, "") === b.replace(/\s+/g, "")) return [];
+  const parts = computeDiff(a, b);
+  const raw = [];
+  let origPos = 0;
+  let sugPos = 0;
+  let i = 0;
+  while (i < parts.length) {
+    if (parts[i].type === "equal") {
+      origPos += parts[i].text.length;
+      sugPos += parts[i].text.length;
+      i += 1;
+      continue;
+    }
+    const origStart = origPos;
+    const sugStart = sugPos;
+    while (i < parts.length && parts[i].type !== "equal") {
+      if (parts[i].type !== "ins") origPos += parts[i].text.length;
+      if (parts[i].type !== "del") sugPos += parts[i].text.length;
+      i += 1;
+    }
+    const [os, oe] = widen(a, origStart, origPos);
+    const [ss, se] = widen(b, sugStart, sugPos);
+    raw.push({ origStart: os, origEnd: oe, sugStart: ss, sugEnd: se });
+  }
+  raw.sort((x, y) => x.origStart - y.origStart);
+  const merged = [];
+  for (const ch of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && ch.origStart < prev.origEnd) {
+      prev.origEnd = Math.max(prev.origEnd, ch.origEnd);
+      prev.sugStart = Math.min(prev.sugStart, ch.sugStart);
+      prev.sugEnd = Math.max(prev.sugEnd, ch.sugEnd);
+    } else {
+      merged.push({ ...ch });
+    }
+  }
+  return merged
+    .map((ch) => ({
+      ...ch,
+      original: a.slice(ch.origStart, ch.origEnd),
+      suggestion: b.slice(ch.sugStart, ch.sugEnd),
+    }))
+    .filter((ch) => ch.original !== ch.suggestion && (ch.original.trim() || ch.suggestion.trim()));
+}
+
+function bodyOf(text) {
+  return String(text || "").replace(/\n+$/, "");
+}
+
+function withNewline(original, body) {
+  return original.endsWith("\n") ? `${body}\n` : body;
+}
+
+function splitPlain(text, baseStart) {
+  const pieces = [];
+  const re = /[^་།༔\s\n]+[་།༔]?|\s+|\n/g;
+  let match;
+  while ((match = re.exec(text))) {
+    pieces.push({
+      text: match[0],
+      start: baseStart + match.index,
+      end: baseStart + match.index + match[0].length,
+    });
+  }
+  const covered = pieces.length ? pieces[pieces.length - 1].end - baseStart : 0;
+  if (covered < text.length) {
+    pieces.push({ text: text.slice(covered), start: baseStart + covered, end: baseStart + text.length });
+  }
+  return pieces;
+}
+
+// Model accepts and hand edits are stored against the original sentence, so
+// applying one never shifts the others.
+function composeBody(original, changes, decisions, manuals) {
+  const events = [];
+  const handEdited = new Set((manuals || []).map((m) => m.origStart));
+  for (const ch of changes) {
+    if (decisions[ch.origStart] === "accept" && !handEdited.has(ch.origStart)) {
+      events.push({ start: ch.origStart, end: ch.origEnd, text: ch.suggestion });
+    }
+  }
+  for (const edit of manuals || []) {
+    events.push({ start: edit.origStart, end: edit.origEnd, text: edit.text });
+  }
+  events.sort((a, b) => b.start - a.start);
+  let body = bodyOf(original);
+  for (const event of events) {
+    body = body.slice(0, event.start) + event.text + body.slice(event.end);
+  }
+  return body;
+}
+
+// Per-label provenance for ONE segment: one entry per decided label, tagged with
+// how it came to be. This is what lets the training export say "the human caught
+// this, the model overcorrected that". `decisions` is keyed by origStart with
+// "accept" | "keep" | "edit"; `manuals` is the list of free-typed edits.
+//   model_accepted            model flagged it, human took the model's fix
+//   model_overcorrected_kept  model flagged it, human kept the original
+//   human_override            model flagged it, human typed a different answer
+//   human_fixed_missed        model did NOT flag it, human corrected it anyway
+export function buildProvenance(original, changes, decisions, manuals) {
+  const base = bodyOf(original);
+  const manualList = manuals || [];
+  const manualAt = (start, end) =>
+    manualList.find((m) => m.origStart === start && m.origEnd === end);
+  const handled = new Set();
+  const entries = [];
+
+  for (const ch of changes) {
+    const manual = manualAt(ch.origStart, ch.origEnd);
+    let decision;
+    let finalText;
+    if (manual) {
+      handled.add(manual);
+      finalText = manual.text;
+      if (manual.text === ch.suggestion) decision = "model_accepted";
+      else if (manual.text === ch.original) decision = "model_overcorrected_kept";
+      else decision = "human_override";
+    } else {
+      const choice = decisions[ch.origStart];
+      if (choice === "accept") { decision = "model_accepted"; finalText = ch.suggestion; }
+      else if (choice === "keep") { decision = "model_overcorrected_kept"; finalText = ch.original; }
+      else continue; // not decided yet — no provenance
+    }
+    entries.push({
+      char_start: ch.origStart,
+      char_end: ch.origEnd,
+      original: ch.original,
+      model_suggestion: ch.suggestion,
+      final: finalText,
+      decision,
+    });
+  }
+
+  for (const m of manualList) {
+    if (handled.has(m)) continue; // already counted as an override/accept/keep
+    const original_text = base.slice(m.origStart, m.origEnd);
+    if (m.text === original_text) continue; // no real change
+    entries.push({
+      char_start: m.origStart,
+      char_end: m.origEnd,
+      original: original_text,
+      model_suggestion: null, // the model never flagged this span
+      final: m.text,
+      decision: "human_fixed_missed",
+    });
+  }
+
+  entries.sort((a, b) => a.char_start - b.char_start);
+  return entries;
+}
+
+export function segmentPieces(original, changes, decisions, manuals) {
+  const body = bodyOf(original);
+  const sorted = [...changes].sort((a, b) => a.origStart - b.origStart);
+  const spans = [];
+  let cursor = 0;
+  for (const ch of sorted) {
+    if (ch.origStart > cursor) spans.push({ kind: "plain", start: cursor, end: ch.origStart });
+    const choice = decisions[ch.origStart];
+    const hand = (manuals || []).find((m) => m.origStart === ch.origStart && m.origEnd === ch.origEnd);
+    spans.push({
+      kind: hand ? "edit" : choice || "open",
+      start: ch.origStart,
+      end: ch.origEnd,
+      // The text reads as corrected. Only "keep" brings the original back.
+      text: hand ? hand.text : choice === "keep" ? ch.original : ch.suggestion,
+      change: ch,
+    });
+    cursor = ch.origEnd;
+  }
+  if (cursor < body.length || sorted.length === 0) spans.push({ kind: "plain", start: cursor, end: body.length });
+
+  const pieces = [];
+  for (const span of spans) {
+    if (span.kind !== "plain") {
+      pieces.push(span);
+      continue;
+    }
+    const text = body.slice(span.start, span.end);
+    for (const part of splitPlain(text, span.start)) {
+      const edit = (manuals || []).find((m) => m.origStart === part.start && m.origEnd === part.end);
+      pieces.push({ kind: "plain", text: edit ? edit.text : part.text, origStart: part.start, origEnd: part.end });
+    }
+  }
+  return pieces;
+}
+
+// When the model flags two (or more) neighbouring syllables, render them as ONE
+// continuous highlight instead of separate pills with a seam. This walks the
+// piece list and tags each change piece with its position in a run
+// (start/mid/end); a pure-separator plain piece (tsheg ་ / shad ། / space) that
+// sits between two flagged syllables becomes a highlighted "bridge" so the block
+// reads unbroken. A lone flagged syllable keeps its normal rounded pill.
+export function decorateRuns(pieces) {
+  const isChange = (p) => p && p.kind !== "plain";
+  const isSep = (p) => p && p.kind === "plain" && /^[\s་།༔]+$/.test(String(p.text || ""));
+  const out = pieces.map((p) => ({ ...p, runPos: null, bridge: false, bridgeKind: null }));
+  let i = 0;
+  while (i < pieces.length) {
+    if (!isChange(pieces[i])) { i += 1; continue; }
+    const members = [i];
+    let j = i;
+    for (;;) {
+      let k = j + 1;
+      const seps = [];
+      while (k < pieces.length && isSep(pieces[k])) { seps.push(k); k += 1; }
+      if (k < pieces.length && isChange(pieces[k])) { members.push(...seps, k); j = k; }
+      else break;
+    }
+    if (members.length > 1) {
+      const first = members[0];
+      const last = members[members.length - 1];
+      const leadKind = out[first].kind;
+      for (const idx of members) {
+        out[idx].runPos = idx === first ? "start" : idx === last ? "end" : "mid";
+        if (pieces[idx].kind === "plain") {
+          out[idx].bridge = true;
+          out[idx].bridgeKind = leadKind;
+        }
+      }
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+function saveAction(original, suggestion, finalText) {
+  if (finalText === suggestion) return { action: "accept" };
+  if (finalText === original) return { action: "keep" };
+  return { action: "edit", final_text: finalText };
+}
+
+const POPOVER_WIDTH = 340;
+
+function popoverStyle(rect) {
+  if (!rect || typeof window === "undefined") return { top: "30%", left: "50%", transform: "translateX(-50%)" };
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - POPOVER_WIDTH - 8));
+  if (rect.bottom > window.innerHeight * 0.6) {
+    return { left, bottom: Math.max(8, window.innerHeight - rect.top + 4) };
+  }
+  return { left, top: rect.bottom + 4 };
+}
+
+export default function ReviewScreen() {
+  const { collapsed } = useSidebar();
+  const [params] = useSearchParams();
+  const docId = params.get("doc");
+
+  const [doc, setDoc] = useState(null);
+  const [segments, setSegments] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [decisions, setDecisions] = useState({});
+  const [manuals, setManuals] = useState({});
+  const [sources, setSources] = useState({});
+  const [history, setHistory] = useState([]);
+  const [focusId, setFocusId] = useState(null);
+  const inputRef = useRef(null);
+  const openTimer = useRef(null);
+  const closeTimer = useRef(null);
+  const [missed, setMissed] = useState(null);
+  const [missedText, setMissedText] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    if (!docId) { setError("No document selected."); setSegments([]); return; }
+    getDocumentSegments(docId)
+      .then((data) => {
+        if (!alive) return;
+        setDoc(data.document);
+        setSegments(data.segments);
+        const initial = {};
+        const loadedManuals = {};
+        for (const seg of data.segments) {
+          const changes = syllableChanges(seg.original_text, seg.tispell_output);
+          // A review made against an older model run says nothing about this
+          // suggestion, so it must not hide the model's changes.
+          const current = seg.my_review && seg.my_review.model_version === seg.model_version
+            ? seg.my_review
+            : null;
+          if (!current || current.flagged) continue;
+          const mine = syllableChanges(seg.original_text, bodyOf(current.final_text));
+          const sameSpan = (x, y) => x.origStart === y.origStart && x.origEnd === y.origEnd;
+          const hand = [];
+          for (const ch of changes) {
+            const key = `${seg.id}:${ch.origStart}`;
+            const theirs = mine.find((u) => sameSpan(u, ch));
+            if (!theirs) initial[key] = "keep";
+            else if (theirs.suggestion === ch.suggestion) initial[key] = "accept";
+            else {
+              initial[key] = "edit";
+              hand.push({ origStart: ch.origStart, origEnd: ch.origEnd, text: theirs.suggestion });
+            }
+          }
+          for (const u of mine) {
+            if (!changes.some((ch) => sameSpan(u, ch))) {
+              hand.push({ origStart: u.origStart, origEnd: u.origEnd, text: u.suggestion });
+            }
+          }
+          if (hand.length) loadedManuals[seg.id] = hand;
+        }
+        setDecisions(initial);
+        setManuals(loadedManuals);
+      })
+      .catch((e) => alive && setError(e?.message || "Could not load the document."));
+    return () => { alive = false; };
+  }, [docId]);
+
+  // Progressive reveal: while the model is still scoring (status new/processing),
+  // re-fetch and fold freshly-scored suggestions into the segments already on
+  // screen. A reader can start on the first batch while the rest stream in. We
+  // only patch segments that had no suggestion yet and that the reader has not
+  // reviewed, so in-progress decisions are never disturbed.
+  useEffect(() => {
+    if (!docId || !doc) return undefined;
+    const preparing = doc.status === "new" || doc.status === "processing";
+    if (!preparing) return undefined;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const data = await getDocumentSegments(docId);
+        if (!alive) return;
+        setDoc(data.document);
+        setSegments((prev) => {
+          if (!prev) return data.segments;
+          const fresh = new Map(data.segments.map((s) => [s.id, s]));
+          return prev.map((s) => {
+            const f = fresh.get(s.id);
+            if (f && s.model_version == null && f.model_version != null && !s.my_review) {
+              return { ...s, tispell_output: f.tispell_output, confidence: f.confidence, model_version: f.model_version };
+            }
+            return s;
+          });
+        });
+      } catch {
+        // Transient failure — keep polling; the next tick may succeed.
+      }
+    };
+    const timer = setInterval(tick, 2500);
+    return () => { alive = false; clearInterval(timer); };
+  }, [docId, doc]);
+
+  const baseFor = useCallback((seg) => (sources[seg.id] != null ? sources[seg.id] : seg.original_text), [sources]);
+
+  const changes = useMemo(() => {
+    const rows = [];
+    for (const seg of segments || []) {
+      const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
+      for (const ch of syllableChanges(base, seg.tispell_output)) {
+        rows.push({ ...ch, segmentId: seg.id, id: `${seg.id}:${ch.origStart}` });
+      }
+    }
+    return rows;
+  }, [segments, sources]);
+
+  const openChanges = changes.filter((ch) => !decisions[ch.id]);
+
+
+  const applyReview = useCallback((segmentId, review) => {
+    setSegments((segs) => segs.map((s) => (s.id === segmentId ? { ...s, my_review: review } : s)));
+  }, []);
+
+  const segmentById = useCallback((id) => (segments || []).find((s) => s.id === id), [segments]);
+
+  const openEditor = useCallback((info, text, element) => {
+    const rect = element ? element.getBoundingClientRect() : null;
+    setMissed({
+      ...info,
+      originalText: text,
+      rect: rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : null,
+    });
+    setMissedText(text);
+  }, []);
+
+  const shownText = useCallback((ch) => {
+    const hand = (manuals[ch.segmentId] || []).find((m) => m.origStart === ch.origStart);
+    if (hand) return hand.text;
+    return decisions[ch.id] === "keep" ? ch.original : ch.suggestion;
+  }, [manuals, decisions]);
+
+  const goTo = useCallback((ch, { scroll = true, hover = false } = {}) => {
+    const el = document.querySelector(`[data-change-id="${ch.id}"]`);
+    setFocusId(ch.id);
+    if (scroll && el && el.scrollIntoView) el.scrollIntoView({ block: "center" });
+    openEditor(
+      { segmentId: ch.segmentId, origStart: ch.origStart, origEnd: ch.origEnd, change: ch, hover },
+      shownText(ch),
+      el
+    );
+  }, [openEditor, shownText]);
+
+  // Hovering a change shows its popover; leaving closes it unless you started typing.
+  const hoverOpen = useCallback((ch) => {
+    clearTimeout(closeTimer.current);
+    clearTimeout(openTimer.current);
+    openTimer.current = setTimeout(() => {
+      goTo(ch, { scroll: false, hover: true });
+    }, 120);
+  }, [goTo]);
+
+  const hoverLeave = useCallback(() => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
+      setMissed((current) => (current && current.hover ? null : current));
+    }, 250);
+  }, []);
+
+  const keepOpen = useCallback(() => clearTimeout(closeTimer.current), []);
+
+  const pin = useCallback(() => {
+    clearTimeout(closeTimer.current);
+    setMissed((current) => (current && current.hover ? { ...current, hover: false } : current));
+  }, []);
+
+  useEffect(() => () => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+  }, []);
+
+  const choose = useCallback(async (change, choice) => {
+    const seg = segmentById(change.segmentId);
+    if (!seg || busy) return;
+    const base = baseFor(seg);
+    const segChanges = syllableChanges(base, seg.tispell_output);
+    const wasOpen = !decisions[change.id] && !(missed && missed.hover);
+    const next = { ...decisions, [change.id]: choice };
+    const nextManuals = (manuals[seg.id] || []).filter((m) => m.origStart !== change.origStart);
+    const local = {};
+    for (const ch of segChanges) {
+      const key = `${seg.id}:${ch.origStart}`;
+      if (next[key]) local[ch.origStart] = next[key];
+    }
+    const finalText = withNewline(
+      seg.original_text,
+      composeBody(base, segChanges, local, nextManuals)
+    );
+    const provenance = buildProvenance(base, segChanges, local, nextManuals);
+    setBusy(true);
+    setError(null);
+    try {
+      const review = await submitReview(seg.id, {
+        ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
+        provenance,
+      });
+      applyReview(seg.id, review);
+      setHistory((h) => [...h, { segmentId: seg.id, decisions, manuals: manuals[seg.id] || [] }]);
+      setManuals((prev) => ({ ...prev, [seg.id]: nextManuals }));
+      setDecisions(next);
+      setMissed(null);
+      // A first decision moves on to the next change still waiting.
+      if (wasOpen) {
+        const at = changes.findIndex((c) => c.id === change.id);
+        const ordered = [...changes.slice(at + 1), ...changes.slice(0, at)];
+        const upcoming = ordered.find((c) => !next[c.id]);
+        if (upcoming) goTo({ ...upcoming });
+      }
+    } catch (e) {
+      setError(e?.message || "Could not save your review.");
+    } finally {
+      setBusy(false);
+    }
+  }, [segmentById, busy, decisions, manuals, applyReview, baseFor, changes, goTo, missed]);
+
+  const saveMissed = useCallback(async () => {
+    if (!missed || busy) return;
+    const seg = segmentById(missed.segmentId);
+    if (!seg) return;
+    const base = baseFor(seg);
+    const segChanges = syllableChanges(base, seg.tispell_output);
+    const change = segChanges.find((ch) => ch.origStart === missed.origStart && ch.origEnd === missed.origEnd);
+    const changeKey = `${seg.id}:${missed.origStart}`;
+    const nextDecisions = { ...decisions };
+    let nextList = (manuals[seg.id] || []).filter((edit) => edit.origStart !== missed.origStart);
+    if (change && missedText === change.suggestion) {
+      nextDecisions[changeKey] = "accept";
+    } else if (change && missedText === change.original) {
+      nextDecisions[changeKey] = "keep";
+    } else {
+      nextList = [...nextList, { origStart: missed.origStart, origEnd: missed.origEnd, text: missedText }];
+      if (change) nextDecisions[changeKey] = "edit";
+    }
+    const local = {};
+    for (const ch of segChanges) {
+      const choice = nextDecisions[`${seg.id}:${ch.origStart}`];
+      if (choice) local[ch.origStart] = choice;
+    }
+    const finalText = withNewline(seg.original_text, composeBody(base, segChanges, local, nextList));
+    const provenance = buildProvenance(base, segChanges, local, nextList);
+    setBusy(true);
+    setError(null);
+    try {
+      const review = await submitReview(seg.id, {
+        ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
+        provenance,
+      });
+      applyReview(seg.id, review);
+      setHistory((h) => [...h, { segmentId: seg.id, decisions, manuals: manuals[seg.id] || [] }]);
+      setManuals((prev) => ({ ...prev, [seg.id]: nextList }));
+      setDecisions(nextDecisions);
+      setMissed(null);
+      setMissedText("");
+    } catch (e) {
+      setError(e?.message || "Could not save your edit.");
+    } finally {
+      setBusy(false);
+    }
+  }, [missed, missedText, busy, decisions, manuals, segmentById, applyReview, baseFor]);
+
+
+  const jump = useCallback((direction) => {
+    if (changes.length === 0) return;
+    const at = focusId ? changes.findIndex((c) => c.id === focusId) : -1;
+    const n = changes.length;
+    if (direction < 0) {
+      goTo(changes[(at - 1 + n) % n]);
+      return;
+    }
+    const ordered = [...changes.slice(at + 1), ...changes.slice(0, at + 1)];
+    goTo(ordered.find((c) => !decisions[c.id]) || ordered[0]);
+  }, [changes, focusId, decisions, goTo]);
+
+  useEffect(() => {
+    if (!missed) return undefined;
+    const onKey = (event) => {
+      if (event.key === "Escape") { setMissed(null); return; }
+      const tag = event.target && event.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || !missed.change) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "a") { event.preventDefault(); choose(missed.change, "accept"); }
+      else if (key === "k") { event.preventDefault(); choose(missed.change, "keep"); }
+      else if (key === "enter") { event.preventDefault(); jump(1); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [missed, choose, jump]);
+
+  const undo = useCallback(async () => {
+    const last = history[history.length - 1];
+    if (!last || busy) return;
+    const seg = segmentById(last.segmentId);
+    if (!seg) return;
+    const base = baseFor(seg);
+    const segChanges = syllableChanges(base, seg.tispell_output);
+    const local = {};
+    for (const ch of segChanges) {
+      const choice = last.decisions[`${seg.id}:${ch.origStart}`];
+      if (choice) local[ch.origStart] = choice;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (Object.keys(local).length === 0 && last.manuals.length === 0) {
+        await clearReview(seg.id);
+        applyReview(seg.id, null);
+      } else {
+        const finalText = withNewline(seg.original_text, composeBody(base, segChanges, local, last.manuals));
+        const review = await submitReview(seg.id, {
+          ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
+          provenance: buildProvenance(base, segChanges, local, last.manuals),
+        });
+        applyReview(seg.id, review);
+      }
+      setDecisions(last.decisions);
+      setManuals((prev) => ({ ...prev, [seg.id]: last.manuals }));
+      setHistory((h) => h.slice(0, -1));
+      setMissed(null);
+    } catch (e) {
+      setError(e?.message || "Could not undo that.");
+    } finally {
+      setBusy(false);
+    }
+  }, [history, busy, segmentById, baseFor, applyReview]);
+
+  // Filename for the corrected download. Titles are unique per user (the backend
+  // numbers repeats as "demo-book (2)"), so the title alone distinguishes files;
+  // "-corrected" marks it as the output rather than the original.
+  const titleSlug = (doc?.title || "document").replace(/[^\wༀ-࿿-]+/g, "_").replace(/_+$/g, "").slice(0, 55) || "document";
+  const slug = `${titleSlug}-corrected`;
+
+  const onExportText = useCallback(async () => {
+    try {
+      const data = await getRecombined(docId);
+      downloadText(`${slug}.txt`, data.text);
+    } catch (e) {
+      setError(e?.message || "Could not build the corrected text.");
+    }
+  }, [docId, slug]);
+
+  const onExportDocx = useCallback(async () => {
+    try {
+      const data = await getRecombined(docId);
+      downloadDocx(`${slug}.docx`, data.text || "");
+    } catch (e) {
+      setError(e?.message || "Could not build the Word document.");
+    }
+  }, [docId, slug]);
+
+  if (error && !segments) {
+    return (
+      <main className="review-wrap">
+        <div className="banner error" role="alert">{error}</div>
+        <Link className="btn ghost sm" to="/">← Home</Link>
+      </main>
+    );
+  }
+  if (segments === null) return <main className="review-wrap"><div className="skeleton" /></main>;
+  if (segments.length === 0) {
+    return (
+      <main className="review-wrap">
+        <p>This document has no text to review.</p>
+        <Link className="btn ghost sm" to="/">← Home</Link>
+      </main>
+    );
+  }
+
+  const preparing = !!doc && (doc.status === "new" || doc.status === "processing");
+  const scoredCount = segments.filter((s) => s.model_version != null || s.my_review).length;
+  // Keep the loading veil over the whole document until the first batch (20, or
+  // the whole doc if it's shorter) is ready, then lift it all at once. The rest
+  // keep streaming in behind the reader.
+  const revealAt = Math.min(20, segments.length);
+  const showOverlay = preparing && scoredCount < revealAt;
+
+  return (
+    <div className="shell">
+      <Sidebar />
+      <main className="review-wrap book review-main">
+      <header className="review-top">
+        {collapsed && <PanelToggle variant="header" />}
+        <div className="review-doc-title">{doc?.title}</div>
+        <div className="review-progress">
+          {changes.length === 0
+            ? "No spelling issues found"
+            : `${changes.length - openChanges.length} of ${changes.length} decided`}
+        </div>
+        {changes.length > 0 && (
+          <div className="review-jump">
+            <button className="btn ghost sm" onClick={() => jump(-1)} title="Previous change">↑ Prev</button>
+            <button className="btn ghost sm" onClick={() => jump(1)} title="Next change waiting for you">Next ↓</button>
+          </div>
+        )}
+        <button className="btn ghost sm" onClick={undo} disabled={busy || history.length === 0}
+          title="Go back one change">
+          ↶ Undo
+        </button>
+        <div className="review-export">
+          <button className="btn ghost sm" onClick={onExportText} title="Download the corrected document as a text file">
+            ⤓ Corrected .txt
+          </button>
+          <button className="btn ghost sm" onClick={onExportDocx} title="Download the corrected document as a Word file">
+            ⤓ Corrected .docx
+          </button>
+        </div>
+      </header>
+
+      {error && <div className="banner error" role="alert">{error}</div>}
+
+      <p className="tib muted review-hint">
+        {changes.length === 0
+          ? "No spelling issues found. Click any syllable to edit it."
+          : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next."}
+      </p>
+      <div className="review-scroll">
+        {showOverlay && (
+          <div className="prep-float" role="status" aria-live="polite">
+            <span className="prep-spinner" aria-hidden="true" />
+            <span>Checking spelling…</span>
+          </div>
+        )}
+        <div className={"review-cols" + (showOverlay ? " dimmed" : "")}>
+      <div className="book-pane">
+        <p className="book-text tib">
+          {/* The syllable whose popover is open right now — highlighted so the
+              selection and its editor read as one interaction. */}
+          {(() => { const activeKey = missed ? `${missed.segmentId}:${missed.origStart}` : null; return segments.map((seg) => {
+            const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
+            const segChanges = syllableChanges(base, seg.tispell_output);
+            const local = {};
+            for (const ch of segChanges) {
+              const choice = decisions[`${seg.id}:${ch.origStart}`];
+              if (choice) local[ch.origStart] = choice;
+            }
+            const pieces = decorateRuns(segmentPieces(base, segChanges, local, manuals[seg.id]));
+            return (
+              <span key={seg.id} className="seg">
+                {pieces.map((piece, n) => (
+                  piece.kind === "plain" ? (
+                    // A separator (tsheg/shad) between two flagged syllables is a
+                    // highlighted bridge so the run reads as one block.
+                    piece.bridge ? (
+                      <span key={n} className={"syl-bridge " + piece.bridgeKind}>{piece.text}</span>
+                    ) : piece.text.trim() ? (
+                      <button
+                        key={n}
+                        type="button"
+                        className={"syl" + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
+                        title="Click to edit this syllable."
+                        onClick={(e) => openEditor(
+                          { segmentId: seg.id, origStart: piece.origStart, origEnd: piece.origEnd },
+                          piece.text, e.currentTarget)}
+                      >
+                        {piece.text}
+                      </button>
+                    ) : (
+                      <span key={n}>{piece.text}</span>
+                    )
+                  ) : (
+                    <button
+                      key={n}
+                      type="button"
+                      data-change-id={`${seg.id}:${piece.change.origStart}`}
+                      className={"syl syl-change " + piece.kind
+                        + (piece.runPos ? " run-" + piece.runPos : "")
+                        + (activeKey === `${seg.id}:${piece.change.origStart}` ? " selected" : "")
+                        + (focusId === `${seg.id}:${piece.change.origStart}` ? " focus" : "")}
+                      onMouseEnter={() => hoverOpen({
+                        ...piece.change,
+                        segmentId: seg.id,
+                        id: `${seg.id}:${piece.change.origStart}`,
+                      })}
+                      onMouseLeave={hoverLeave}
+                      onClick={() => goTo({
+                        ...piece.change,
+                        segmentId: seg.id,
+                        id: `${seg.id}:${piece.change.origStart}`,
+                      }, { scroll: false })}
+                    >
+                      {piece.text}
+                    </button>
+                  )
+                ))}
+                {"\n"}
+              </span>
+            );
+          }); })()}
+        </p>
+      </div>
+        </div>
+      </div>
+
+      {missed && (
+        <>
+          {!missed.hover && <div className="popover-backdrop" onMouseDown={() => setMissed(null)} />}
+          <div
+            className="popover"
+            onMouseEnter={keepOpen}
+            onMouseLeave={missed.hover ? hoverLeave : undefined}
+            role="dialog"
+            aria-label="Edit syllable"
+            style={popoverStyle(missed.rect)}
+          >
+            {missed.change && (
+              <div className="popover-choice">
+                <span className="popover-count">
+                  Change {changes.findIndex((c) => c.id === missed.change.id) + 1} of {changes.length}
+                </span>
+                <span className="tib">{missed.change.original}</span>
+                <span className="diff-arrow">→</span>
+                <span className="tib">{missed.change.suggestion}</span>
+                <button className="btn primary sm" disabled={busy} onClick={() => choose(missed.change, "accept")}>
+                  Accept
+                </button>
+                <button className="btn sm" disabled={busy} onClick={() => choose(missed.change, "keep")}>
+                  Keep
+                </button>
+                <button className="btn ghost sm" onClick={() => inputRef.current && inputRef.current.focus()}>
+                  Edit
+                </button>
+              </div>
+            )}
+            <div className="flag-prompt">Or type the spelling you want.</div>
+            <input
+              ref={inputRef}
+              autoFocus={!missed.change}
+              className="tib edit-area"
+              value={missedText}
+              onChange={(e) => setMissedText(e.target.value)}
+              onFocus={pin}
+              onKeyDown={(e) => { if (e.key === "Enter" && missedText !== missed.originalText) saveMissed(); }}
+            />
+            <div className="edit-actions">
+              <button className="btn primary sm" disabled={busy || missedText === missed.originalText} onClick={saveMissed}>
+                Save edit
+              </button>
+              <button className="btn ghost sm" onClick={() => setMissed(null)}>Cancel</button>
+            </div>
+          </div>
+        </>
+      )}
+      </main>
+    </div>
+  );
+}
