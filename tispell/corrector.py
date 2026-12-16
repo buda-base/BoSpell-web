@@ -190,6 +190,10 @@ def default_corrector() -> Corrector:
     machine. Otherwise ``TISPELL_MODAL_URL`` calls the hosted model. With
     neither set, the deterministic fake is used so tests need no weights.
     """
+    if os.environ.get("TISPELL_ONNX_DIR", "").strip():
+        # The small Wylie byT5 (ONNX int8). Lazy-loaded; see tispell/wylie_onnx.py.
+        from .wylie_onnx import WylieOnnxCorrector
+        return WylieOnnxCorrector()
     if os.environ.get(LOCAL_ENV, "").strip() in ("1", "true", "yes"):
         return LocalSpellCorrector()
     base_url = os.environ.get(MODAL_URL_ENV)

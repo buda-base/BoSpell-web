@@ -176,6 +176,25 @@ def create_app(session_factory: Optional[sessionmaker] = None,
     app.state.session_factory = session_factory
     app.state.corrector = corrector or default_pipeline_corrector()
 
+    def _model_of(c):
+        """The byT5 model object inside a (possibly pipeline-wrapped) corrector."""
+        return getattr(c, "byt5", c)
+
+    @app.on_event("startup")
+    def _warm_model() -> None:
+        # Load a lazy model in the background so the first reviewer doesn't wait.
+        model = _model_of(app.state.corrector)
+        if (hasattr(model, "warmup")
+                and os.environ.get("TISPELL_WARMUP", "1").strip() not in ("0", "false")):
+            import threading
+
+            def _go():
+                try:
+                    model.warmup()
+                except Exception:  # status/error is recorded on the model
+                    pass
+            threading.Thread(target=_go, name="model-warmup", daemon=True).start()
+
     # Auth0 (a Regular Web App, Authorization Code flow). Mounted ONLY when the
     # three AUTH0_* vars AND a session secret are set; otherwise the dev-login
     # fallback stands and none of the /login /callback /logout routes exist.
@@ -287,7 +306,13 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                 engine = probe.get_bind()
             finally:
                 probe.close()
-        return {"status": "ok", "database": health_check(engine)}
+        body = {"status": "ok", "database": health_check(engine)}
+        model = _model_of(app.state.corrector)
+        if hasattr(model, "status"):
+            body["model"] = {"status": model.status,
+                             "error": getattr(model, "error", None),
+                             "load_seconds": getattr(model, "load_seconds", None)}
+        return body
 
     @app.post("/api/rules/check")
     async def rules_check(request: Request) -> dict:

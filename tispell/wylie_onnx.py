@@ -1,0 +1,153 @@
+"""The small, fast byT5 spell-checker (Wylie, ONNX int8) as a ``Corrector``.
+
+Model: ``BDRC/Bo-Spell-Checker`` (private on Hugging Face), the ``onnx-int8``
+folder. It was trained on Wylie (EWTS), not Tibetan script, so every chunk is
+converted to Wylie, corrected, and converted back. The logic mirrors
+``scripts/optimized/predict_ct2.py`` in the model repo so results match its eval:
+
+* the text is cut after every shad (།) and each piece is corrected on its own;
+* the trailing tsheg/shad/space of a piece is cut off before the model and put
+  back afterwards, so the model never has to learn endings;
+* a piece whose Wylie round trip does not give the original back is copied
+  through unchanged (the conversion, not the model, would have rewritten it).
+
+Loading is **lazy and thread-safe**: nothing heavy is imported or read until the
+first ``correct()`` (or ``warmup()``). Progress is logged, and ``status`` is
+``"idle" | "loading" | "ready" | "error"`` so the app can show it.
+
+Needs (not in requirements-webapp.txt on purpose — only this corrector uses them)::
+
+    optimum[onnxruntime]  transformers==4.48.*  torch  pyewts
+
+Configure with ``TISPELL_ONNX_DIR`` (path to the ``onnx-int8`` folder).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+from typing import List, Optional
+
+from .corrector import Correction
+
+log = logging.getLogger("tispell.model")
+
+ONNX_DIR_ENV = "TISPELL_ONNX_DIR"
+ONNX_MODEL_VERSION = "bo-spell-checker-byt5s-wylie-v11-onnx-int8"
+
+# Cut after every shad; keep the shad with its piece.
+CHUNKS = re.compile(r"[^།]*།+|[^།]+")
+TRAIL = "་། \t"          # what is hidden from the model and restored afterwards
+
+BEAM = 3
+MAX_LEN_FACTOR = 1.6
+# Wylie uses a space for the tsheg: do not penalise repeating it.
+REPETITION_PENALTY = 1.0
+BATCH_SIZE = 16
+
+
+def split_edge(text: str):
+    core = text.rstrip(TRAIL)
+    return core, text[len(core):]
+
+
+class WylieOnnxCorrector:
+    model_version = ONNX_MODEL_VERSION
+
+    def __init__(self, model_dir: str = "") -> None:
+        self.model_dir = model_dir or os.environ.get(ONNX_DIR_ENV, "")
+        self.status = "idle"
+        self.error: Optional[str] = None
+        self.load_seconds: Optional[float] = None
+        self._lock = threading.Lock()
+        self._model = None
+        self._tok = None
+        self._to_wy = None
+        self._to_bo = None
+
+    # ---- loading ---------------------------------------------------------
+    def warmup(self) -> None:
+        """Load now (idempotent). Safe to call from a background thread."""
+        self._ensure_loaded()
+
+    def _ensure_loaded(self) -> None:
+        if self.status == "ready":
+            return
+        with self._lock:
+            if self.status == "ready":
+                return
+            if not self.model_dir or not os.path.isdir(self.model_dir):
+                self.status, self.error = "error", (
+                    "model folder not found: %r (set %s)" % (self.model_dir, ONNX_DIR_ENV))
+                raise RuntimeError(self.error)
+            self.status = "loading"
+            log.info("Loading byT5 model from %s ...", self.model_dir)
+            t0 = time.time()
+            try:
+                import pyewts
+                from optimum.onnxruntime import ORTModelForSeq2SeqLM
+                from transformers import AutoTokenizer
+
+                conv = pyewts.pyewts()
+                self._to_wy, self._to_bo = conv.toWylie, conv.toUnicode
+                self._tok = AutoTokenizer.from_pretrained(self.model_dir)
+                self._model = ORTModelForSeq2SeqLM.from_pretrained(
+                    self.model_dir, provider="CPUExecutionProvider")
+                # optimum sizes the empty key/value cache as d_model // heads;
+                # byT5-small here uses d_kv = 64 (same fix as predict_ct2.py).
+                self._model.decoder.embed_size_per_head = self._model.config.d_kv
+            except Exception as exc:  # noqa: BLE001 - surfaced via status
+                self.status, self.error = "error", "%s: %s" % (type(exc).__name__, exc)
+                log.error("Model failed to load: %s", self.error)
+                raise
+            self.load_seconds = round(time.time() - t0, 1)
+            self.status = "ready"
+            log.info("Model ready (loaded in %.1fs).", self.load_seconds)
+
+    # ---- the model call (overridable in tests) ---------------------------
+    def _generate(self, wylie_chunks: List[str]) -> List[str]:
+        import torch
+        order = sorted(range(len(wylie_chunks)), key=lambda i: len(wylie_chunks[i]))
+        out: List[Optional[str]] = [None] * len(wylie_chunks)
+        for k in range(0, len(order), BATCH_SIZE):
+            idx = order[k:k + BATCH_SIZE]
+            enc = self._tok([wylie_chunks[i] for i in idx],
+                            return_tensors="pt", padding=True)
+            longest = enc["input_ids"].shape[1]
+            with torch.no_grad():
+                gen = self._model.generate(
+                    **enc, num_beams=BEAM, repetition_penalty=REPETITION_PENALTY,
+                    max_new_tokens=int(longest * MAX_LEN_FACTOR))
+            for i, ids in zip(idx, gen):
+                out[i] = self._tok.decode(ids, skip_special_tokens=True)
+        return out  # type: ignore[return-value]
+
+    # ---- the Corrector seam ----------------------------------------------
+    def correct(self, text: str) -> Correction:
+        self._ensure_loaded()
+        return {"corrected_text": self._correct_text(text), "confidence": None}
+
+    def _correct_text(self, text: str) -> str:
+        pieces, todo = [], []
+        for chunk in CHUNKS.findall(text):
+            core, tail = split_edge(chunk)
+            if not core.strip():
+                pieces.append((None, chunk))            # only punctuation/space
+                continue
+            wylie = self._to_wy(core)
+            if self._to_bo(wylie) != core:               # round trip not exact
+                pieces.append((None, chunk))             # copy through unchanged
+                continue
+            pieces.append((len(todo), tail))
+            todo.append(wylie)
+
+        fixed = self._generate(todo) if todo else []
+        out = []
+        for ref, tail in pieces:
+            if ref is None:
+                out.append(tail)
+            else:
+                out.append(self._to_bo(fixed[ref]).rstrip(TRAIL) + tail)
+        return "".join(out)
