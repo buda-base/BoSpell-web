@@ -19,3 +19,9 @@ pytest>=8.0
 # offline/air-gapped build. Pin @<commit-sha> instead of the branch for a
 # reproducible build.
 tibetan-particles @ git+https://github.com/WeBuddhist/Tispell.git@particles-and-guards#subdirectory=packages/tibetan-particles
+
+# Text-normalisation package (abbreviation / alternate spelling / archaic forms).
+# PLACEHOLDER: not published yet. Until it is installed every normalisation step
+# is a passthrough (see tispell/normalize.py). Uncomment and fill in the git URL
+# once the package is pushed; pin @<commit-sha> for a reproducible build.
+# tibetan-normalizer @ git+https://github.com/<org>/<repo>.git

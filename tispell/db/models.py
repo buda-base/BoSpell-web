@@ -119,6 +119,10 @@ class Segment(Base):
     tispell_output: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     model_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Audit trail of the review pipeline for this segment:
+    #   {"byt5_input": <text byT5 saw>, "stages": [{"step", "output", "changed"}]}
+    # NULL for segments scored before the pipeline existed (or with the bare model).
+    stage_outputs: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     document: Mapped[Document] = relationship("Document", back_populates="segments")
     reviews: Mapped[List["Review"]] = relationship(

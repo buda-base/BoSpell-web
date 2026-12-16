@@ -19,9 +19,15 @@ import os
 from typing import Protocol, TypedDict, runtime_checkable
 
 
-class Correction(TypedDict):
+class _CorrectionBase(TypedDict):
     corrected_text: str
     confidence: float
+
+
+class Correction(_CorrectionBase, total=False):
+    # Audit trail from the review pipeline (see tispell.pipeline); absent when
+    # the bare model is used.
+    stage_outputs: dict
 
 
 @runtime_checkable

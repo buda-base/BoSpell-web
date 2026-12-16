@@ -81,6 +81,7 @@ def score_document(session: Session, document: Document,
         segment.tispell_output = result["corrected_text"]
         segment.confidence = result["confidence"]
         segment.model_version = model_version
+        segment.stage_outputs = result.get("stage_outputs")
         scored += 1
     return scored
 
@@ -111,6 +112,7 @@ def _score_one_batch(session: Session, document_id: int,
         segment.tispell_output = result["corrected_text"]
         segment.confidence = result["confidence"]
         segment.model_version = model_version
+        segment.stage_outputs = result.get("stage_outputs")
     return len(batch)
 
 

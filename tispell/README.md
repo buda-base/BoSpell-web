@@ -86,3 +86,31 @@ python3 -m pytest tests/ -v
 ```
 
 No DB, GPU or network is required — the suite is self-contained.
+
+## Review pipeline (normalise → byT5 → archaic → particles)
+
+Each segment is run through `tispell/pipeline.py`:
+
+| # | step | where it runs | status |
+|---|------|---------------|--------|
+| 1 | `abbreviation` | normalisation package (Render, in-process) | placeholder (passthrough) |
+| 2 | `alt_spell` | normalisation package | placeholder (passthrough) |
+| 3 | `byt5` | Modal (or local) via the `Corrector` seam | real |
+| 4 | `archaic` | normalisation package | placeholder (passthrough) |
+| 5 | `particles` | `tibetan-particles`, always last | real |
+
+* The review screen still diffs **raw upload → final pipeline output**.
+* Every step's output is stored in `segments.stage_outputs`
+  (`{"byt5_input": ..., "stages": [{"step", "output", "changed"}]}`).
+* Step order is config: `TISPELL_PIPELINE_STEPS` (see `.env.example`);
+  `TISPELL_PIPELINE=0` bypasses it.
+* **Plugging in the real normalisation package:** install it (see the
+  commented line in `requirements-webapp.txt`); it must expose
+  `normalize(text, steps=None) -> str`. Set `TISPELL_NORMALIZER_MODULE` if its
+  import name isn't `tibetan_normalizer`. No other code changes.
+* Exports: `/api/admin/export.jsonl` rows now carry `byt5_input` (train byT5 on
+  `byt5_input → final_text`); `/api/admin/step-feedback.jsonl` lists what each
+  step changed and whether reviewers kept it (heuristic, syllable level).
+* Existing databases get the new column automatically via `create_all()`.
+  Segments scored before this change have no audit trail; their `byt5_input`
+  falls back to the raw text.

@@ -32,7 +32,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, auth0_token, rules
 from .claims import (ClaimConflict, claim_document, pool, release_document)
-from .corrector import Corrector, default_corrector
+from .corrector import Corrector
+from .pipeline import default_pipeline_corrector
 from .db.engine import health_check, make_sessionmaker
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
@@ -40,7 +41,7 @@ from .precompute import run_precompute, scored_segment_count
 from .reviews import (ReviewError, latest_review_for, review_as_dict,
                       submit_review)
 from .export import (export_rows, recombined_text, export_training_corpus,
-                     training_corpus_stats)
+                     export_step_feedback, training_corpus_stats)
 
 log = logging.getLogger("tispell.app")
 
@@ -173,7 +174,7 @@ def create_app(session_factory: Optional[sessionmaker] = None,
     """
     app = FastAPI(title="TiSpell v2", version="0.2.0")
     app.state.session_factory = session_factory
-    app.state.corrector = corrector or default_corrector()
+    app.state.corrector = corrector or default_pipeline_corrector()
 
     # Auth0 (a Regular Web App, Authorization Code flow). Mounted ONLY when the
     # three AUTH0_* vars AND a session secret are set; otherwise the dev-login
@@ -627,6 +628,16 @@ def create_app(session_factory: Optional[sessionmaker] = None,
         _require_admin(session, request)
         rows = export_training_corpus(session)
         return _jsonl_response(rows, "tispell-training-corpus.jsonl")
+
+    @app.get("/api/admin/step-feedback.jsonl")
+    def admin_step_feedback(request: Request,
+                            session: Session = Depends(get_db)) -> Response:
+        """Per-pipeline-step reviewer feedback — what each normalisation / particle
+        step changed and whether the reviewers' final text kept it. Used to
+        refactor the normalisation package (admin-only)."""
+        _require_admin(session, request)
+        rows = export_step_feedback(session)
+        return _jsonl_response(rows, "tispell-step-feedback.jsonl")
 
     @app.get("/api/me")
     def me(request: Request, session: Session = Depends(get_db)) -> dict:
