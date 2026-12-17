@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewScreen, {
   syllableChanges, segmentPieces, decorateRuns, buildProvenance,
-  attributeChanges, normLabel, suggestionFeedback,
+  attributeChanges, normLabel, suggestionFeedback, stepOf, STEPS,
 } from "../components/ReviewScreen";
 
 let segmentsData;
@@ -444,7 +444,10 @@ describe("ReviewScreen with BoOrtho changes", () => {
     const hint = container.querySelector(".book-text .syl-hint");
     expect(hint.textContent).toBe("ཞར་");
     expect(hint.getAttribute("title")).toMatch(/BoOrtho suggests ཞར → ཞོར .*Not applied/);
-    expect(container.querySelector(".review-legend")).toBeTruthy();
+    // Each step has its own colour class.
+    expect(bo[0].classList.contains("step-archaic")).toBe(true);
+    expect(model[0].classList.contains("step-byt5")).toBe(true);
+    expect(hint.classList.contains("step-variants")).toBe(true);
   });
 
   it("names BoOrtho in the popover of its change, not of the model's", async () => {
@@ -462,13 +465,111 @@ describe("ReviewScreen with BoOrtho changes", () => {
     await waitFor(() => expect(screen.queryByText(/^BoOrtho · /)).not.toBeInTheDocument());
   });
 
-  it("shows no legend or BoOrtho marks when there are none", async () => {
+  it("shows no BoOrtho marks when there are none, and greys out those steps' chips", async () => {
     segmentsData.segments = [seg({ id: 1 })];
     const { container } = renderScreen();
     await screen.findByText("Test doc");
-    expect(container.querySelector(".review-legend")).toBeNull();
     expect(container.querySelector(".via-boortho")).toBeNull();
     expect(container.querySelector(".syl-hint")).toBeNull();
+    const chip = (label) => screen.getByRole("button", { name: new RegExp(label) });
+    expect(chip("byT5 model")).toBeEnabled();
+    for (const label of ["Abbreviation", "Variants", "Archaic", "Particles"]) {
+      expect(chip(label)).toBeDisabled();
+    }
+  });
+});
+
+describe("step filter (view-only)", () => {
+  const chip = (label) => screen.getByRole("button", { name: new RegExp(`^${label}`) });
+  beforeEach(() => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [
+        seg({
+          id: 1, index: 0,
+          original_text: "ཀོར་ཙེ་ཡིང་ཀྱིས།", tispell_output: "ཀོར་ཚེ་ཡིད་ཀྱིས།",
+          norm_changes: [{
+            step: "archaic", replacement_type: "archaic", status: "applied",
+            source: "ཙེ", target: "ཚེ", start: 4, end: 6, entry: { lexicon: "archaic.tsv", row: 2 },
+          }],
+        }),
+        seg({
+          id: 2, index: 1, original_text: "ཉེ་ཞར་བབག།", tispell_output: "ཉེ་ཞར་བབག།",
+          suggestions: [{
+            key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+            source: "ཞར", target: "ཞོར", entry: {}, orig_start: 3, orig_end: 6,
+            word: "ཞར་", replacement: "ཞོར་",
+          }],
+        }),
+      ],
+    };
+  });
+
+  it("has one chip per step with its count, all on at first", async () => {
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(STEPS.map((st) => st.key)).toEqual(["abbreviation", "variants", "byt5", "archaic", "particles"]);
+    expect(chip("Archaic")).toHaveAttribute("aria-pressed", "true");
+    expect(chip("Archaic").textContent).toContain("1");
+    expect(chip("Variants").textContent).toContain("1");      // the suggestion counts
+    expect(chip("byT5 model").textContent).toContain("1");
+    expect(chip("Abbreviation")).toBeDisabled();
+  });
+
+  it("hides only that step's highlights, and shows them again", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const archaic = () => container.querySelector(".syl-change.step-archaic");
+    const model = () => container.querySelector(".syl-change.step-byt5");
+    expect(archaic().classList.contains("hl-off")).toBe(false);
+
+    fireEvent.click(chip("Archaic"));
+    expect(chip("Archaic")).toHaveAttribute("aria-pressed", "false");
+    expect(archaic().classList.contains("hl-off")).toBe(true);     // colour off
+    expect(archaic().textContent).toBe("ཚེ་");                       // text unchanged
+    expect(model().classList.contains("hl-off")).toBe(false);      // the others stay
+
+    fireEvent.click(chip("Archaic"));
+    expect(archaic().classList.contains("hl-off")).toBe(false);
+  });
+
+  it("hides a suggestion's underline with its step", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelector(".syl-hint")).toBeTruthy();
+    fireEvent.click(chip("Variants"));
+    expect(container.querySelector(".syl-hint")).toBeNull();
+    fireEvent.click(chip("Variants"));
+    expect(container.querySelector(".syl-hint")).toBeTruthy();
+  });
+
+  it("never changes what is decided or saved", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    fireEvent.click(chip("byT5 model"));
+    fireEvent.click(chip("Archaic"));
+    expect(screen.getByText("0 of 2 decided")).toBeInTheDocument();   // counts unchanged
+    fireEvent.mouseEnter(container.querySelector(".syl-change.step-archaic"));
+    const dialog = await screen.findByRole("dialog");                  // still reviewable
+    fireEvent.click(within(dialog).getByText("Accept"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཚེ་ཡིང་ཀྱིས།");
+  });
+
+  it("a hidden change takes no part in a joined run", () => {
+    const pieces = [
+      { kind: "open", text: "ཀ་", change: {}, hidden: false },
+      { kind: "plain", text: " " },
+      { kind: "open", text: "ཁ་", change: {}, hidden: true },
+    ];
+    const out = decorateRuns(pieces);
+    expect(out.every((p) => !p.bridge && p.runPos === null)).toBe(true);
+  });
+
+  it("maps a change to its step", () => {
+    expect(stepOf({ origin: "model" })).toBe("byt5");
+    expect(stepOf({ origin: "boortho", norm: { step: "particles" } })).toBe("particles");
+    expect(stepOf(undefined)).toBe("byt5");
   });
 });
 

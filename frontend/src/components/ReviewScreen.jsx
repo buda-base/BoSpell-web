@@ -108,6 +108,21 @@ function bodyOf(text) {
 // `norm` is a segment's `norm_changes` from the API: one record per BoOrtho
 // replacement (status "applied") or suggestion (status "suggested", NOT applied).
 
+// The pipeline steps a highlight can come from, in pipeline order. "byt5" is the
+// model; the rest are BoOrtho. Each has its own colour (see .step-* in the CSS).
+export const STEPS = [
+  { key: "abbreviation", label: "Abbreviation" },
+  { key: "variants", label: "Variants" },
+  { key: "byt5", label: "byT5 model" },
+  { key: "archaic", label: "Archaic" },
+  { key: "particles", label: "Particles" },
+];
+
+// Which step made a change: its BoOrtho record's step, otherwise the model.
+export function stepOf(change) {
+  return change && change.origin === "boortho" && change.norm ? change.norm.step : "byt5";
+}
+
 export function normLabel(rec) {
   if (!rec) return "";
   const kind = String(rec.replacement_type || "").replace(/-/g, " ");
@@ -310,7 +325,7 @@ export function segmentPieces(original, changes, decisions, manuals, hints) {
 // sits between two flagged syllables becomes a highlighted "bridge" so the block
 // reads unbroken. A lone flagged syllable keeps its normal rounded pill.
 export function decorateRuns(pieces) {
-  const isChange = (p) => p && p.kind !== "plain";
+  const isChange = (p) => p && p.kind !== "plain" && !p.hidden;
   const isSep = (p) => p && p.kind === "plain" && /^[\s་།༔]+$/.test(String(p.text || ""));
   const out = pieces.map((p) => ({ ...p, runPos: null, bridge: false, bridgeKind: null }));
   let i = 0;
@@ -376,6 +391,16 @@ export default function ReviewScreen() {
   const inputRef = useRef(null);
   const openTimer = useRef(null);
   const closeTimer = useRef(null);
+  // Steps whose highlights are switched off. View-only: it never changes what is
+  // decided or saved, only what is drawn.
+  const [hiddenSteps, setHiddenSteps] = useState(() => new Set());
+  const toggleStep = useCallback((key) => {
+    setHiddenSteps((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }, []);
   const [missed, setMissed] = useState(null);
   const [missedText, setMissedText] = useState("");
 
@@ -472,6 +497,16 @@ export default function ReviewScreen() {
   }, [segments, sources]);
 
   const openChanges = changes.filter((ch) => !decisions[ch.id]);
+
+  // How many highlights each step has in this document (changes + suggestions).
+  const stepCounts = useMemo(() => {
+    const counts = {};
+    for (const ch of changes) counts[stepOf(ch)] = (counts[stepOf(ch)] || 0) + 1;
+    for (const seg of segments || []) {
+      for (const sg of seg.suggestions || []) counts[sg.step] = (counts[sg.step] || 0) + 1;
+    }
+    return counts;
+  }, [changes, segments]);
 
 
   const applyReview = useCallback((segmentId, review) => {
@@ -793,12 +828,28 @@ export default function ReviewScreen() {
           ? "No spelling issues found. Click any syllable to edit it."
           : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next."}
       </p>
-      {segments.some((s) => (s.norm_changes || []).length > 0) && (
-        <p className="muted review-legend">
-          <span className="lg-swatch lg-model" /> model
-          <span className="lg-swatch lg-bo" /> BoOrtho rule
-          <span className="lg-swatch lg-hint" /> BoOrtho suggestion (not applied)
-        </p>
+      {STEPS.some((st) => stepCounts[st.key]) && (
+        <div className="step-filter" role="group" aria-label="Show highlights from these steps">
+          {STEPS.map((st) => {
+            const count = stepCounts[st.key] || 0;
+            const on = !hiddenSteps.has(st.key);
+            return (
+              <button
+                key={st.key}
+                type="button"
+                className={`step-chip step-${st.key}`}
+                aria-pressed={on}
+                disabled={count === 0}
+                title={count === 0 ? `${st.label}: nothing in this document` : `${on ? "Hide" : "Show"} ${st.label} highlights`}
+                onClick={() => toggleStep(st.key)}
+              >
+                <span className="step-dot" aria-hidden="true" />
+                <span>{st.label}</span>
+                <span className="step-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
       <div className="review-scroll">
         {showOverlay && (
@@ -822,7 +873,11 @@ export default function ReviewScreen() {
               const choice = decisions[`${seg.id}:${ch.origStart}`];
               if (choice) local[ch.origStart] = choice;
             }
-            const pieces = decorateRuns(segmentPieces(base, segChanges, local, manuals[seg.id], hints));
+            const pieces = decorateRuns(
+              segmentPieces(base, segChanges, local, manuals[seg.id], hints)
+                .map((pc) => (pc.kind !== "plain"
+                  ? { ...pc, hidden: hiddenSteps.has(stepOf(pc.change)) }
+                  : pc.hint && hiddenSteps.has(pc.hint.step) ? { ...pc, hint: null } : pc)));
             return (
               <span key={seg.id} className="seg">
                 {pieces.map((piece, n) => (
@@ -835,7 +890,7 @@ export default function ReviewScreen() {
                       <button
                         key={n}
                         type="button"
-                        className={"syl" + (piece.hint ? " syl-hint" : "")
+                        className={"syl" + (piece.hint ? ` syl-hint step-${piece.hint.step}` : "")
                           + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
                         title={piece.hint
                           ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to choose.`
@@ -858,6 +913,8 @@ export default function ReviewScreen() {
                         ? `BoOrtho · ${normLabel(piece.change.norm)}` : undefined}
                       className={"syl syl-change " + piece.kind
                         + (piece.change.origin === "boortho" ? " via-boortho" : "")
+                        + ` step-${stepOf(piece.change)}`
+                        + (piece.hidden ? " hl-off" : "")
                         + (piece.runPos ? " run-" + piece.runPos : "")
                         + (activeKey === `${seg.id}:${piece.change.origStart}` ? " selected" : "")
                         + (focusId === `${seg.id}:${piece.change.origStart}` ? " focus" : "")}
@@ -926,7 +983,7 @@ export default function ReviewScreen() {
                   <button
                     key={sg.key}
                     type="button"
-                    className="btn sm suggest-btn"
+                    className={`btn sm suggest-btn step-${sg.step}`}
                     disabled={busy}
                     title={`${sg.source} → ${sg.target}`}
                     onClick={() => saveMissed({ origStart: sg.orig_start, origEnd: sg.orig_end, text: sg.replacement })}
