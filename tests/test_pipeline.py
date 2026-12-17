@@ -453,3 +453,24 @@ def test_missing_boortho_package_gives_install_instructions(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_boortho)
     with pytest.raises(boortho_steps.BoOrthoError, match="not installed"):
         boortho_steps.run_step("archaic", "ཀ")
+
+
+# --------------------------------------------------------------------------
+# review screen data: BoOrtho records flattened per segment
+# --------------------------------------------------------------------------
+def test_segments_api_exposes_norm_changes_for_the_review_screen(pclient):
+    _, segs = _upload(pclient)
+    recs = segs[0]["norm_changes"]
+    assert [r["step"] for r in recs] == ["abbreviation", "variants", "archaic", "particles"]
+    assert recs[0]["status"] == "applied" and recs[0]["target"] == "<abbr>"
+    assert recs[3]["entry"] == {"group": "genitive"}
+
+
+def test_norm_changes_is_empty_without_boortho(client):
+    up = client.post("/api/documents",
+                     files={"file": ("d.txt", "ཀ་ཁ།".encode("utf-8"))},
+                     data={"title": "t"}, headers=ALICE)
+    segs = client.get("/api/documents/%d/segments" % up.json()["id"],
+                      headers=ALICE).json()["segments"]
+    assert segs[0]["norm_changes"] == []
+    assert pipeline.norm_changes(None) == []

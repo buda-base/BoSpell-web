@@ -34,7 +34,7 @@ from . import auth, auth0_token, rules
 from .claims import (ClaimConflict, claim_document, pool, release_document)
 from . import boortho_steps
 from .corrector import Corrector
-from .pipeline import default_pipeline_corrector
+from .pipeline import default_pipeline_corrector, norm_changes
 from .db.engine import health_check, make_sessionmaker
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
@@ -475,6 +475,9 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                     "tispell_output": s.tispell_output,
                     "confidence": s.confidence,
                     "model_version": s.model_version,
+                    # BoOrtho's rule-based changes/suggestions, so the screen can
+                    # colour them apart from the model's.
+                    "norm_changes": norm_changes(s.stage_outputs),
                     # The caller's latest review of this segment, if any, so the
                     # review screen can resume where they left off.
                     "my_review": review_as_dict(

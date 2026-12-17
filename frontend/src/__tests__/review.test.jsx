@@ -3,7 +3,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ReviewScreen, { syllableChanges, segmentPieces, decorateRuns, buildProvenance } from "../components/ReviewScreen";
+import ReviewScreen, {
+  syllableChanges, segmentPieces, decorateRuns, buildProvenance,
+  attributeChanges, normHints, normLabel,
+} from "../components/ReviewScreen";
 
 let segmentsData;
 const getDocumentSegments = vi.fn();
@@ -310,5 +313,135 @@ describe("ReviewScreen", () => {
     await waitFor(() =>
       expect(downloadDocx).toHaveBeenCalledWith(expect.stringMatching(/\.docx$/), "corrected")
     );
+  });
+});
+
+
+describe("BoOrtho changes are shown apart from the model's", () => {
+  const archaic = {
+    step: "archaic", replacement_type: "archaic", status: "applied",
+    source: "ཙེ", target: "ཚེ", start: 4, end: 6, entry: { lexicon: "archaic.tsv", row: 2 },
+  };
+  const variant = {
+    step: "variants", replacement_type: "variant-spelling", status: "suggested",
+    source: "ཞར", target: "ཞོར", start: 4, end: 6, entry: { lexicon: "v.tsv", row: 1033 },
+  };
+
+  it("tags a change as BoOrtho when an applied record sits inside it, else model", () => {
+    const changes = syllableChanges("ཀོར་ཙེ་ཡིང་།", "ཀོར་ཚེ་ཡིད་།");
+    expect(changes).toHaveLength(2);
+    const tagged = attributeChanges(changes, [archaic]);
+    expect(tagged[0].origin).toBe("boortho");
+    expect(tagged[0].norm).toBe(archaic);
+    expect(tagged[1].origin).toBe("model");
+  });
+
+  it("treats every change as the model's when there are no BoOrtho records", () => {
+    const tagged = attributeChanges(syllableChanges("ཡིང་།", "ཡིད་།"), undefined);
+    expect(tagged.map((c) => c.origin)).toEqual(["model"]);
+  });
+
+  it("ignores suggested records for attribution (they were not applied)", () => {
+    const tagged = attributeChanges(syllableChanges("ཞར་།", "ཞོར་།"), [variant]);
+    expect(tagged[0].origin).toBe("model");
+  });
+
+  it("finds where a suggestion applies in the original, and skips spots already changed", () => {
+    const original = "སེམས་ཅན་ཉེ་ཞར་བབག";
+    const hints = normHints(original, [], [variant]);
+    expect(hints).toHaveLength(1);
+    expect(original.slice(hints[0].origStart, hints[0].origEnd)).toBe("ཞར");
+    // The model already changed that syllable: no separate hint.
+    const changes = syllableChanges(original, "སེམས་ཅན་ཉེ་ཞོར་བབག");
+    expect(normHints(original, changes, [variant])).toEqual([]);
+    // Applied records and unknown forms produce no hint.
+    expect(normHints(original, [], [archaic])).toEqual([]);
+    expect(normHints("ཀ་ཁ།", [], [variant])).toEqual([]);
+  });
+
+  it("marks the plain syllables under a suggestion so the screen can underline them", () => {
+    const original = "ཉེ་ཞར་བབག";
+    const hints = normHints(original, [], [variant]);
+    const pieces = segmentPieces(original, [], {}, [], hints);
+    const marked = pieces.filter((p) => p.hint).map((p) => p.text);
+    expect(marked).toEqual(["ཞར་"]);
+    expect(pieces.filter((p) => !p.hint && p.text.trim()).length).toBe(2);
+  });
+
+  it("labels records readably", () => {
+    expect(normLabel(archaic)).toBe("archaic · lexicon row 2");
+    expect(normLabel({ replacement_type: "particle", entry: { group: "genitive" } }))
+      .toBe("particle · genitive");
+    expect(normLabel(variant)).toBe("variant spelling · lexicon row 1033");
+  });
+});
+
+
+describe("ReviewScreen with BoOrtho changes", () => {
+  beforeEach(() => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [
+        seg({
+          id: 1, index: 0,
+          original_text: "ཀོར་ཙེ་ཡིང་ཀྱིས།",
+          tispell_output: "ཀོར་ཚེ་ཡིད་ཀྱིས།",
+          norm_changes: [{
+            step: "archaic", replacement_type: "archaic", status: "applied",
+            source: "ཙེ", target: "ཚེ", start: 4, end: 6,
+            entry: { lexicon: "archaic.tsv", row: 2 },
+          }],
+        }),
+        seg({
+          id: 2, index: 1,
+          original_text: "ཉེ་ཞར་བབག།", tispell_output: "ཉེ་ཞར་བབག།",
+          norm_changes: [{
+            step: "variants", replacement_type: "variant-spelling", status: "suggested",
+            source: "ཞར", target: "ཞོར", start: 3, end: 5,
+            entry: { lexicon: "v.tsv", row: 1033 },
+          }],
+        }),
+      ],
+    };
+  });
+
+  it("colours the BoOrtho change apart from the model's and underlines the suggestion", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const changes = [...container.querySelectorAll(".book-text .syl-change")];
+    const bo = changes.filter((el) => el.classList.contains("via-boortho"));
+    const model = changes.filter((el) => !el.classList.contains("via-boortho"));
+    expect(bo.map((el) => el.textContent)).toEqual(["ཚེ་"]);
+    expect(bo[0].getAttribute("title")).toBe("BoOrtho · archaic · lexicon row 2");
+    expect(model.map((el) => el.textContent)).toEqual(["ཡིད་"]);
+
+    const hint = container.querySelector(".book-text .syl-hint");
+    expect(hint.textContent).toBe("ཞར་");
+    expect(hint.getAttribute("title")).toMatch(/BoOrtho suggests ཞར → ཞོར .*Not applied/);
+    expect(container.querySelector(".review-legend")).toBeTruthy();
+  });
+
+  it("names BoOrtho in the popover of its change, not of the model's", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const [boEl, modelEl] = [
+      container.querySelector(".book-text .via-boortho"),
+      container.querySelector(".book-text .syl-change:not(.via-boortho)"),
+    ];
+    fireEvent.mouseEnter(boEl);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("BoOrtho · archaic · lexicon row 2")).toBeInTheDocument();
+    fireEvent.mouseLeave(boEl);
+    fireEvent.click(modelEl);
+    await waitFor(() => expect(screen.queryByText(/^BoOrtho · /)).not.toBeInTheDocument());
+  });
+
+  it("shows no legend or BoOrtho marks when there are none", async () => {
+    segmentsData.segments = [seg({ id: 1 })];
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelector(".review-legend")).toBeNull();
+    expect(container.querySelector(".via-boortho")).toBeNull();
+    expect(container.querySelector(".syl-hint")).toBeNull();
   });
 });

@@ -104,6 +104,50 @@ function bodyOf(text) {
   return String(text || "").replace(/\n+$/, "");
 }
 
+// --- BoOrtho (rule-based) changes, shown apart from the model's ------------------
+// `norm` is a segment's `norm_changes` from the API: one record per BoOrtho
+// replacement (status "applied") or suggestion (status "suggested", NOT applied).
+
+export function normLabel(rec) {
+  if (!rec) return "";
+  const kind = String(rec.replacement_type || "").replace(/-/g, " ");
+  const where = rec.entry && rec.entry.group ? ` · ${rec.entry.group}`
+    : rec.entry && rec.entry.row ? ` · lexicon row ${rec.entry.row}` : "";
+  return kind + where;
+}
+
+// Tag each syllable change as coming from BoOrtho or the model. A change is
+// BoOrtho's when an APPLIED record's source/target sit inside it.
+export function attributeChanges(changes, norm) {
+  const applied = (norm || []).filter((n) => n.status === "applied" && n.source);
+  return changes.map((ch) => {
+    const rec = applied.find((n) => ch.original.includes(n.source)
+      && (!n.target || ch.suggestion.includes(n.target)));
+    return rec ? { ...ch, origin: "boortho", norm: rec } : { ...ch, origin: "model" };
+  });
+}
+
+// Where BoOrtho only SUGGESTED a change (ambiguous entry): find the form in the
+// original text so it can be marked, unless the model already changed that spot.
+export function normHints(original, changes, norm) {
+  const body = bodyOf(original);
+  const hints = [];
+  for (const rec of norm || []) {
+    if (rec.status !== "suggested" || !rec.source) continue;
+    let best = -1;
+    let at = body.indexOf(rec.source);
+    while (at !== -1) {
+      if (best === -1 || Math.abs(at - rec.start) < Math.abs(best - rec.start)) best = at;
+      at = body.indexOf(rec.source, at + 1);
+    }
+    if (best === -1) continue;
+    const end = best + rec.source.length;
+    if (changes.some((c) => best < c.origEnd && end > c.origStart)) continue;
+    hints.push({ origStart: best, origEnd: end, norm: rec });
+  }
+  return hints;
+}
+
 function withNewline(original, body) {
   return original.endsWith("\n") ? `${body}\n` : body;
 }
@@ -207,7 +251,7 @@ export function buildProvenance(original, changes, decisions, manuals) {
   return entries;
 }
 
-export function segmentPieces(original, changes, decisions, manuals) {
+export function segmentPieces(original, changes, decisions, manuals, hints) {
   const body = bodyOf(original);
   const sorted = [...changes].sort((a, b) => a.origStart - b.origStart);
   const spans = [];
@@ -237,7 +281,12 @@ export function segmentPieces(original, changes, decisions, manuals) {
     const text = body.slice(span.start, span.end);
     for (const part of splitPlain(text, span.start)) {
       const edit = (manuals || []).find((m) => m.origStart === part.start && m.origEnd === part.end);
-      pieces.push({ kind: "plain", text: edit ? edit.text : part.text, origStart: part.start, origEnd: part.end });
+      const hint = part.text.trim()
+        ? (hints || []).find((h) => part.start < h.origEnd && part.end > h.origStart) : null;
+      pieces.push({
+        kind: "plain", text: edit ? edit.text : part.text,
+        origStart: part.start, origEnd: part.end, hint: hint ? hint.norm : null,
+      });
     }
   }
   return pieces;
@@ -404,7 +453,7 @@ export default function ReviewScreen() {
     const rows = [];
     for (const seg of segments || []) {
       const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-      for (const ch of syllableChanges(base, seg.tispell_output)) {
+      for (const ch of attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes)) {
         rows.push({ ...ch, segmentId: seg.id, id: `${seg.id}:${ch.origStart}` });
       }
     }
@@ -720,6 +769,13 @@ export default function ReviewScreen() {
           ? "No spelling issues found. Click any syllable to edit it."
           : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next."}
       </p>
+      {segments.some((s) => (s.norm_changes || []).length > 0) && (
+        <p className="muted review-legend">
+          <span className="lg-swatch lg-model" /> model
+          <span className="lg-swatch lg-bo" /> BoOrtho rule
+          <span className="lg-swatch lg-hint" /> BoOrtho suggestion (not applied)
+        </p>
+      )}
       <div className="review-scroll">
         {showOverlay && (
           <div className="prep-float" role="status" aria-live="polite">
@@ -734,13 +790,15 @@ export default function ReviewScreen() {
               selection and its editor read as one interaction. */}
           {(() => { const activeKey = missed ? `${missed.segmentId}:${missed.origStart}` : null; return segments.map((seg) => {
             const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-            const segChanges = syllableChanges(base, seg.tispell_output);
+            const segChanges = attributeChanges(
+              syllableChanges(base, seg.tispell_output), seg.norm_changes);
+            const hints = normHints(base, segChanges, seg.norm_changes);
             const local = {};
             for (const ch of segChanges) {
               const choice = decisions[`${seg.id}:${ch.origStart}`];
               if (choice) local[ch.origStart] = choice;
             }
-            const pieces = decorateRuns(segmentPieces(base, segChanges, local, manuals[seg.id]));
+            const pieces = decorateRuns(segmentPieces(base, segChanges, local, manuals[seg.id], hints));
             return (
               <span key={seg.id} className="seg">
                 {pieces.map((piece, n) => (
@@ -753,8 +811,11 @@ export default function ReviewScreen() {
                       <button
                         key={n}
                         type="button"
-                        className={"syl" + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
-                        title="Click to edit this syllable."
+                        className={"syl" + (piece.hint ? " syl-hint" : "")
+                          + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
+                        title={piece.hint
+                          ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to edit this syllable.`
+                          : "Click to edit this syllable."}
                         onClick={(e) => openEditor(
                           { segmentId: seg.id, origStart: piece.origStart, origEnd: piece.origEnd },
                           piece.text, e.currentTarget)}
@@ -769,7 +830,10 @@ export default function ReviewScreen() {
                       key={n}
                       type="button"
                       data-change-id={`${seg.id}:${piece.change.origStart}`}
+                      title={piece.change.origin === "boortho"
+                        ? `BoOrtho · ${normLabel(piece.change.norm)}` : undefined}
                       className={"syl syl-change " + piece.kind
+                        + (piece.change.origin === "boortho" ? " via-boortho" : "")
                         + (piece.runPos ? " run-" + piece.runPos : "")
                         + (activeKey === `${seg.id}:${piece.change.origStart}` ? " selected" : "")
                         + (focusId === `${seg.id}:${piece.change.origStart}` ? " focus" : "")}
@@ -809,6 +873,9 @@ export default function ReviewScreen() {
             aria-label="Edit syllable"
             style={popoverStyle(missed.rect)}
           >
+            {missed.change && missed.change.origin === "boortho" && (
+              <div className="popover-origin">BoOrtho · {normLabel(missed.change.norm)}</div>
+            )}
             {missed.change && (
               <div className="popover-choice">
                 <span className="popover-count">

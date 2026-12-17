@@ -43,6 +43,30 @@ PARTICLES_STEP = "particles"
 KNOWN_STEPS = set(normalize.NORMALIZE_STEPS) | {BYT5_STEP, PARTICLES_STEP}
 
 
+def norm_changes(stage_outputs) -> List[Dict]:
+    """The BoOrtho change records of a segment, flattened for the review screen.
+
+    One dict per record: ``step``, ``replacement_type``, ``status``
+    (``applied`` / ``suggested``), ``source``, ``target``, ``start``, ``end``
+    (offsets into THAT step's input), ``entry``. Empty when the segment was not
+    scored with BoOrtho (flag off, or scored before it existed).
+    """
+    out: List[Dict] = []
+    for stage in (stage_outputs or {}).get("stages", []):
+        for rec in stage.get("change_log", []):
+            out.append({
+                "step": stage["step"],
+                "replacement_type": rec["replacement_type"],
+                "status": rec["status"],
+                "source": rec["source"],
+                "target": rec["target"],
+                "start": rec["start"],
+                "end": rec["end"],
+                "entry": rec["entry"],
+            })
+    return out
+
+
 def steps_from_env() -> List[str]:
     raw = os.environ.get(STEPS_ENV, "").strip()
     if not raw:
