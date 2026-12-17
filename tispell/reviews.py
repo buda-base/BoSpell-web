@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db.models import Review, Segment
+from .suggestions import clean_feedback
 
 # UI action -> stored action. "keep" (keep the original) is persisted as the
 # model's ``reject`` action; the others map one-to-one.
@@ -73,7 +74,8 @@ def latest_review_for(session: Session, segment_id: int,
 def submit_review(session: Session, segment: Segment, reviewer_id: int,
                   action: str, final_text: Optional[str] = None,
                   flag_reason: Optional[str] = None,
-                  provenance: Optional[list] = None) -> Review:
+                  provenance: Optional[list] = None,
+                  suggestion_feedback: Optional[list] = None) -> Review:
     """Append a review row for ``action`` on ``segment`` and return it.
 
     ``final_text`` is required for ``edit`` and ignored otherwise (the golden
@@ -132,6 +134,7 @@ def submit_review(session: Session, segment: Segment, reviewer_id: int,
         flagged=flagged,
         flag_reason=reason,
         model_version=segment.model_version,
+        suggestion_feedback=clean_feedback(suggestion_feedback),
     )
     session.add(review)
     session.flush()
@@ -153,5 +156,6 @@ def review_as_dict(review: Optional[Review]) -> Optional[dict]:
         "flagged": review.flagged,
         "flag_reason": review.flag_reason,
         "model_version": review.model_version,
+        "suggestion_feedback": review.suggestion_feedback,
         "created_at": review.created_at.isoformat() if review.created_at else None,
     }

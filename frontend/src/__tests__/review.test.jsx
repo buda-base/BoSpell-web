@@ -3,7 +3,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ReviewScreen, { syllableChanges, segmentPieces, decorateRuns, buildProvenance } from "../components/ReviewScreen";
+import ReviewScreen, {
+  syllableChanges, segmentPieces, decorateRuns, buildProvenance,
+  attributeChanges, normLabel, suggestionFeedback, stepOf, STEPS,
+} from "../components/ReviewScreen";
 
 let segmentsData;
 const getDocumentSegments = vi.fn();
@@ -310,5 +313,374 @@ describe("ReviewScreen", () => {
     await waitFor(() =>
       expect(downloadDocx).toHaveBeenCalledWith(expect.stringMatching(/\.docx$/), "corrected")
     );
+  });
+});
+
+
+describe("BoOrtho changes are shown apart from the model's", () => {
+  const archaic = {
+    step: "archaic", replacement_type: "archaic", status: "applied",
+    source: "ཙེ", target: "ཚེ", start: 4, end: 6, entry: { lexicon: "archaic.tsv", row: 2 },
+  };
+  const variant = {
+    step: "variants", replacement_type: "variant-spelling", status: "suggested",
+    source: "ཞར", target: "ཞོར", start: 4, end: 6, entry: { lexicon: "v.tsv", row: 1033 },
+  };
+
+  it("tags a change as BoOrtho when an applied record sits inside it, else model", () => {
+    const changes = syllableChanges("ཀོར་ཙེ་ཡིང་།", "ཀོར་ཚེ་ཡིད་།");
+    expect(changes).toHaveLength(2);
+    const tagged = attributeChanges(changes, [archaic]);
+    expect(tagged[0].origin).toBe("boortho");
+    expect(tagged[0].norm).toBe(archaic);
+    expect(tagged[1].origin).toBe("model");
+  });
+
+  it("still matches when the record covers more syllables than the highlight", () => {
+    const rec = { ...archaic, source: "ཀོར་ཙེ", target: "ཀོར་ཚེ" };
+    const tagged = attributeChanges(syllableChanges("ཀོར་ཙེ་ཡིང་།", "ཀོར་ཚེ་ཡིང་།"), [rec]);
+    expect(tagged.map((c) => c.origin)).toEqual(["boortho"]);
+    const merged = attributeChanges(
+      syllableChanges("ཀུནོམས་ཤོག\nཀུནའ་", "ཀུན་འཇོམས་ཤོག་ཀུན་དགའ་"),
+      [{ ...archaic, source: "ཀུནའ", target: "ཀུན་དགའ" }]);
+    expect(merged.map((c) => c.origin)).toEqual(["model", "boortho"]);
+  });
+
+  it("treats every change as the model's when there are no BoOrtho records", () => {
+    const tagged = attributeChanges(syllableChanges("ཡིང་།", "ཡིད་།"), undefined);
+    expect(tagged.map((c) => c.origin)).toEqual(["model"]);
+  });
+
+  it("ignores suggested records for attribution (they were not applied)", () => {
+    const tagged = attributeChanges(syllableChanges("ཞར་།", "ཞོར་།"), [variant]);
+    expect(tagged[0].origin).toBe("model");
+  });
+
+  it("marks the plain syllables under a located suggestion so the screen can underline them", () => {
+    const original = "ཉེ་ཞར་བབག";
+    const sug = { key: "variants:1", orig_start: 3, orig_end: 6, source: "ཞར", target: "ཞོར",
+      replacement: "ཞོར་", replacement_type: "variant-spelling", entry: {} };
+    const pieces = segmentPieces(original, [], {}, [], [sug]);
+    expect(pieces.filter((p) => p.hint).map((p) => p.text)).toEqual(["ཞར་"]);
+    expect(pieces.filter((p) => !p.hint && p.text.trim()).length).toBe(2);
+  });
+
+  it("drops the underline once the word has been edited", () => {
+    const sug = { key: "variants:1", orig_start: 3, orig_end: 6, source: "ཞར", target: "ཞོར", replacement: "ཞོར་" };
+    const pieces = segmentPieces("ཉེ་ཞར་བབག", [], {}, [{ origStart: 3, origEnd: 6, text: "ཞོར་" }], [sug]);
+    expect(pieces.filter((p) => p.hint)).toEqual([]);
+    expect(pieces.map((p) => p.text)).toEqual(["ཉེ་", "ཞོར་", "བབག"]);
+  });
+
+  it("shows a hand edit over several syllables as one piece", () => {
+    const original = "ག་ཀ་ཆ་ང";
+    const pieces = segmentPieces(original, [], {}, [{ origStart: 2, origEnd: 6, text: "ཀ་ཅ་" }], []);
+    expect(pieces.map((p) => p.text)).toEqual(["ག་", "ཀ་ཅ་", "ང"]);
+  });
+
+  it("works out accepted / typed_other and leaves untouched suggestions out", () => {
+    const sg = (key, text) => ({ key, orig_start: 3, orig_end: 7, replacement: text });
+    const seg1 = { original_text: "ཉེ་ཞར་བབག", suggestions: [sg("variants:1", "ཞོར་"), sg("archaic:1", "ཞར་པ་")] };
+    expect(suggestionFeedback(seg1, seg1.original_text, [])).toEqual([]);
+    expect(suggestionFeedback(seg1, seg1.original_text, [{ origStart: 3, origEnd: 7, text: "ཞོར་" }]))
+      .toEqual([{ key: "variants:1", outcome: "accepted" }]);      // the sibling is just not chosen
+    expect(suggestionFeedback(seg1, seg1.original_text, [{ origStart: 3, origEnd: 7, text: "ཞིར་" }]))
+      .toEqual([{ key: "variants:1", outcome: "typed_other" }, { key: "archaic:1", outcome: "typed_other" }]);
+    expect(suggestionFeedback(seg1, "something else", [{ origStart: 3, origEnd: 7, text: "x" }])).toBeUndefined();
+  });
+
+  it("labels records readably", () => {
+    expect(normLabel(archaic)).toBe("archaic · lexicon row 2");
+    expect(normLabel({ replacement_type: "particle", entry: { group: "genitive" } }))
+      .toBe("particle · genitive");
+    expect(normLabel(variant)).toBe("variant spelling · lexicon row 1033");
+  });
+});
+
+
+describe("ReviewScreen with BoOrtho changes", () => {
+  beforeEach(() => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [
+        seg({
+          id: 1, index: 0,
+          original_text: "ཀོར་ཙེ་ཡིང་ཀྱིས།",
+          tispell_output: "ཀོར་ཚེ་ཡིད་ཀྱིས།",
+          norm_changes: [{
+            step: "archaic", replacement_type: "archaic", status: "applied",
+            source: "ཙེ", target: "ཚེ", start: 4, end: 6,
+            entry: { lexicon: "archaic.tsv", row: 2 },
+          }],
+        }),
+        seg({
+          id: 2, index: 1,
+          original_text: "ཉེ་ཞར་བབག།", tispell_output: "ཉེ་ཞར་བབག།",
+          suggestions: [{
+            key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+            source: "ཞར", target: "ཞོར", entry: { lexicon: "v.tsv", row: 1033 },
+            orig_start: 3, orig_end: 7, word: "ཞར་", replacement: "ཞོར་",
+          }],
+          norm_changes: [{
+            step: "variants", replacement_type: "variant-spelling", status: "suggested",
+            source: "ཞར", target: "ཞོར", start: 3, end: 5,
+            entry: { lexicon: "v.tsv", row: 1033 },
+          }],
+        }),
+      ],
+    };
+  });
+
+  it("colours the BoOrtho change apart from the model's and underlines the suggestion", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const changes = [...container.querySelectorAll(".book-text .syl-change")];
+    const bo = changes.filter((el) => el.classList.contains("via-boortho"));
+    const model = changes.filter((el) => !el.classList.contains("via-boortho"));
+    expect(bo.map((el) => el.textContent)).toEqual(["ཚེ་"]);
+    expect(bo[0].getAttribute("title")).toBe("BoOrtho · archaic · lexicon row 2");
+    expect(model.map((el) => el.textContent)).toEqual(["ཡིད་"]);
+
+    const hint = container.querySelector(".book-text .syl-hint");
+    expect(hint.textContent).toBe("ཞར་");
+    expect(hint.getAttribute("title")).toMatch(/BoOrtho suggests ཞར → ཞོར .*Not applied/);
+    // Each step has its own colour class.
+    expect(bo[0].classList.contains("step-archaic")).toBe(true);
+    expect(model[0].classList.contains("step-byt5")).toBe(true);
+    expect(hint.classList.contains("step-variants")).toBe(true);
+  });
+
+  it("names BoOrtho in the popover of its change, not of the model's", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const [boEl, modelEl] = [
+      container.querySelector(".book-text .via-boortho"),
+      container.querySelector(".book-text .syl-change:not(.via-boortho)"),
+    ];
+    fireEvent.mouseEnter(boEl);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("BoOrtho · archaic · lexicon row 2")).toBeInTheDocument();
+    fireEvent.mouseLeave(boEl);
+    fireEvent.click(modelEl);
+    await waitFor(() => expect(screen.queryByText(/^BoOrtho · /)).not.toBeInTheDocument());
+  });
+
+  it("shows no BoOrtho marks when there are none, and greys out those steps' chips", async () => {
+    segmentsData.segments = [seg({ id: 1 })];
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelector(".via-boortho")).toBeNull();
+    expect(container.querySelector(".syl-hint")).toBeNull();
+    const chip = (label) => screen.getByRole("button", { name: new RegExp(label) });
+    expect(chip("byT5 model")).toBeEnabled();
+    for (const label of ["Abbreviation", "Variants", "Archaic", "Particles"]) {
+      expect(chip(label)).toBeDisabled();
+    }
+  });
+});
+
+describe("step filter (view-only)", () => {
+  const chip = (label) => screen.getByRole("button", { name: new RegExp(`^${label}`) });
+  beforeEach(() => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [
+        seg({
+          id: 1, index: 0,
+          original_text: "ཀོར་ཙེ་ཡིང་ཀྱིས།", tispell_output: "ཀོར་ཚེ་ཡིད་ཀྱིས།",
+          norm_changes: [{
+            step: "archaic", replacement_type: "archaic", status: "applied",
+            source: "ཙེ", target: "ཚེ", start: 4, end: 6, entry: { lexicon: "archaic.tsv", row: 2 },
+          }],
+        }),
+        seg({
+          id: 2, index: 1, original_text: "ཉེ་ཞར་བབག།", tispell_output: "ཉེ་ཞར་བབག།",
+          suggestions: [{
+            key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+            source: "ཞར", target: "ཞོར", entry: {}, orig_start: 3, orig_end: 6,
+            word: "ཞར་", replacement: "ཞོར་",
+          }],
+        }),
+      ],
+    };
+  });
+
+  it("has one chip per step with its count, all on at first", async () => {
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(STEPS.map((st) => st.key)).toEqual(["abbreviation", "variants", "byt5", "archaic", "particles"]);
+    expect(chip("Archaic")).toHaveAttribute("aria-pressed", "true");
+    expect(chip("Archaic").textContent).toContain("1");
+    expect(chip("Variants").textContent).toContain("1");      // the suggestion counts
+    expect(chip("byT5 model").textContent).toContain("1");
+    expect(chip("Abbreviation")).toBeDisabled();
+  });
+
+  it("hides only that step's highlights, and shows them again", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const archaic = () => container.querySelector(".syl-change.step-archaic");
+    const model = () => container.querySelector(".syl-change.step-byt5");
+    expect(archaic().classList.contains("hl-off")).toBe(false);
+
+    fireEvent.click(chip("Archaic"));
+    expect(chip("Archaic")).toHaveAttribute("aria-pressed", "false");
+    expect(archaic().classList.contains("hl-off")).toBe(true);     // colour off
+    expect(archaic().textContent).toBe("ཚེ་");                       // text unchanged
+    expect(model().classList.contains("hl-off")).toBe(false);      // the others stay
+
+    fireEvent.click(chip("Archaic"));
+    expect(archaic().classList.contains("hl-off")).toBe(false);
+  });
+
+  it("hides a suggestion's underline with its step", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelector(".syl-hint")).toBeTruthy();
+    fireEvent.click(chip("Variants"));
+    expect(container.querySelector(".syl-hint")).toBeNull();
+    fireEvent.click(chip("Variants"));
+    expect(container.querySelector(".syl-hint")).toBeTruthy();
+  });
+
+  it("never changes what is decided or saved", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    fireEvent.click(chip("byT5 model"));
+    fireEvent.click(chip("Archaic"));
+    expect(screen.getByText("0 of 2 decided")).toBeInTheDocument();   // counts unchanged
+    fireEvent.mouseEnter(container.querySelector(".syl-change.step-archaic"));
+    const dialog = await screen.findByRole("dialog");                  // still reviewable
+    fireEvent.click(within(dialog).getByText("Accept"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཚེ་ཡིང་ཀྱིས།");
+  });
+
+  it("a hidden change takes no part in a joined run", () => {
+    const pieces = [
+      { kind: "open", text: "ཀ་", change: {}, hidden: false },
+      { kind: "plain", text: " " },
+      { kind: "open", text: "ཁ་", change: {}, hidden: true },
+    ];
+    const out = decorateRuns(pieces);
+    expect(out.every((p) => !p.bridge && p.runPos === null)).toBe(true);
+  });
+
+  it("maps a change to its step", () => {
+    expect(stepOf({ origin: "model" })).toBe("byt5");
+    expect(stepOf({ origin: "boortho", norm: { step: "particles" } })).toBe("particles");
+    expect(stepOf(undefined)).toBe("byt5");
+  });
+});
+
+
+describe("BoOrtho suggestions in the popup", () => {
+  const ORIGINAL = "སེམས་ཅན་ཉེ་ཞར་བབག།";
+  const sug = (key, type, target, replacement) => ({
+    key, step: key.split(":")[0], replacement_type: type, source: "ཞར", target,
+    entry: {}, orig_start: ORIGINAL.indexOf("ཞར"), orig_end: ORIGINAL.indexOf("ཞར") + 3,
+    word: "ཞར་", replacement,
+  });
+  const clickWord = (container, text) => {
+    const el = [...container.querySelectorAll(".book-text .syl")].find((b) => b.textContent === text);
+    fireEvent.click(el);
+    return screen.findByRole("dialog");
+  };
+  const load = (suggestions) => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 7, original_text: ORIGINAL, tispell_output: ORIGINAL, suggestions })],
+    };
+  };
+
+  it("looks exactly as before when there is no suggestion", async () => {
+    load([]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    expect(dialog.querySelector(".popover-suggest")).toBeNull();
+    expect(within(dialog).getByText("Or type the spelling you want.")).toBeInTheDocument();
+    expect(dialog.querySelector("input")).toBeTruthy();
+  });
+
+  it("shows one suggestion as a button with its step name, above the typing box", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    const buttons = dialog.querySelectorAll(".suggest-btn");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toContain("ཞོར");
+    expect(buttons[0].textContent).toContain("variant-spelling");
+    expect(dialog.querySelector("input")).toBeTruthy();              // typing stays
+    const order = [...dialog.querySelectorAll(".suggest-btn, input")];
+    expect(order[0]).toBe(buttons[0]);                               // above the box
+  });
+
+  it("shows both when there are two", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་"), sug("archaic:1", "archaic", "ཞར་པ", "ཞར་པ་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    expect([...dialog.querySelectorAll(".suggest-btn")].map((b) => b.textContent))
+      .toEqual(["ཞོརvariant-spelling", "ཞར་པarchaic"]);
+  });
+
+  it("offers nothing on a word that has no suggestion", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཉེ་");
+    expect(dialog.querySelector(".popover-suggest")).toBeNull();
+  });
+
+  it("uses the located offsets, not the record's step-local ones, and saves text + feedback", async () => {
+    // The record says start 3 (offset in its own step input); the word really is later.
+    const s = sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་");
+    s.step = "variants";
+    load([s]);
+    expect(s.orig_start).not.toBe(3);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    fireEvent.click(dialog.querySelector(".suggest-btn"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    const [segmentId, payload] = submitReview.mock.calls[0];
+    expect(segmentId).toBe(7);
+    expect(payload.action).toBe("edit");
+    expect(payload.final_text).toBe("སེམས་ཅན་ཉེ་ཞོར་བབག།");          // the word, tsheg kept
+    expect(payload.suggestion_feedback).toEqual([{ key: "variants:1", outcome: "accepted" }]);
+    expect(payload.provenance).toEqual([expect.objectContaining({
+      original: "ཞར་", final: "ཞོར་", decision: "human_fixed_missed" })]);
+  });
+
+  it("typing something else records typed_other", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    fireEvent.change(dialog.querySelector("input"), { target: { value: "ཞིར་" } });
+    fireEvent.click(within(dialog).getByText("Save edit"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    const payload = submitReview.mock.calls[0][1];
+    expect(payload.final_text).toBe("སེམས་ཅན་ཉེ་ཞིར་བབག།");
+    expect(payload.suggestion_feedback).toEqual([{ key: "variants:1", outcome: "typed_other" }]);
+  });
+
+  it("a multi-syllable suggestion replaces the whole run from any of its syllables", async () => {
+    const text = "ག་ཀ་ཆ་ང།";
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 8, original_text: text, tispell_output: text, suggestions: [{
+        key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+        source: "ཀ་ཆ", target: "ཀ་ཅ", entry: {}, orig_start: 2, orig_end: 6,
+        word: "ཀ་ཆ་", replacement: "ཀ་ཅ་" }] })],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཆ་");                 // the second syllable
+    fireEvent.click(dialog.querySelector(".suggest-btn"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ག་ཀ་ཅ་ང།");
   });
 });

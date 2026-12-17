@@ -175,7 +175,11 @@ def _split_keep(text: str, delimiter: str) -> List[str]:
     if not text:
         return []
     d = re.escape(delimiter)
-    pattern = re.compile(r"[^%s]*%s+|[^%s]+" % (d, d, d))
+    # Tibetan often writes a double shad as "། །" (a space between). That is one
+    # mark, so a run of shads separated only by spaces/tabs stays together;
+    # otherwise the second shad would become a segment of its own.
+    run = r"%s+(?:[ \t]*%s+)*" % (d, d) if delimiter == SHAD else r"%s+" % d
+    pattern = re.compile(r"[^%s]*%s|[^%s]+" % (d, run, d))
     return pattern.findall(text)
 
 

@@ -85,3 +85,19 @@ def test_hard_split_guarantees_manageable_segments():
 
 def test_empty_text_yields_no_segments():
     assert segment_document("", max_chars=300) == []
+
+
+def test_double_shad_with_a_space_is_one_mark_not_a_segment_of_its_own():
+    text = "ཀ་ཁ། །ག་ང། ། ཅ་ཆ།\nཇ་ཉ།"
+    segs = segment_document(text, max_chars=300)
+    assert "".join(segs) == text                      # still an exact partition
+    assert segs[0] == "ཀ་ཁ། །"
+    assert segs[1] == "ག་ང། །"                       # a trailing space starts the next one
+    assert all(any("\u0f40" <= c <= "\u0fbc" for c in seg) for seg in segs)
+
+
+def test_shads_separated_by_a_line_break_still_split():
+    # Only spaces/tabs join shads; a line break is a real boundary.
+    segs = segment_document("ཀ།\n།ཁ།", max_chars=300)
+    assert "".join(segs) == "ཀ།\n།ཁ།"
+    assert segs[0] == "ཀ།"

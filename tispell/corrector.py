@@ -19,9 +19,15 @@ import os
 from typing import Protocol, TypedDict, runtime_checkable
 
 
-class Correction(TypedDict):
+class _CorrectionBase(TypedDict):
     corrected_text: str
     confidence: float
+
+
+class Correction(_CorrectionBase, total=False):
+    # Audit trail from the review pipeline (see tispell.pipeline); absent when
+    # the bare model is used.
+    stage_outputs: dict
 
 
 @runtime_checkable
@@ -67,22 +73,27 @@ class FakeCorrector:
 MODAL_URL_ENV = "TISPELL_MODAL_URL"
 MODAL_TOKEN_ENV = "TISPELL_MODAL_TOKEN"
 MODAL_MODEL_VERSION_ENV = "TISPELL_MODEL_VERSION"
-DEFAULT_MODAL_MODEL_VERSION = "tibetan-byt5-v12b"
+# The model modal_app.py serves: the small Wylie byT5 (ONNX int8).
+DEFAULT_MODAL_MODEL_VERSION = "bo-spell-checker-byt5s-wylie-v11-onnx-int8"
 
 
 class ModalCorrector:
     """A thin HTTP client for the real model hosted on Modal (inference-only).
 
-    This is deliberately a stub: it POSTs ``{"text": ...}`` to ``base_url`` and
-    reads back ``{"corrected_text": ..., "confidence": ...}``. It is NEVER used
-    in tests — the seam exists so :func:`default_corrector` can swap it in from
-    env in prod without touching any caller. ``httpx`` is imported lazily so the
-    module has no hard network dependency when only the fake is used.
+    It POSTs ``{"text": ...}`` to ``base_url`` and reads back
+    ``{"corrected_text": ..., "confidence": ...}`` (``confidence`` may be null:
+    the small byT5 does not give one). The server side is ``modal_app.py`` /
+    ``tispell/model_service.py``. ``httpx`` is imported lazily so the module has
+    no hard network dependency when only the fake is used.
+
+    The timeout is long on purpose: the first call after the container has been
+    idle waits for the model to load (about half a minute). A failed call raises;
+    it is never swallowed or guessed.
     """
 
     def __init__(self, base_url: str, token: str = "",
                  model_version: str = DEFAULT_MODAL_MODEL_VERSION,
-                 timeout: float = 30.0) -> None:
+                 timeout: float = 120.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.model_version = model_version
@@ -96,9 +107,10 @@ class ModalCorrector:
                           headers=headers, timeout=self.timeout)
         resp.raise_for_status()
         payload = resp.json()
+        confidence = payload.get("confidence")
         return {
             "corrected_text": payload["corrected_text"],
-            "confidence": float(payload["confidence"]),
+            "confidence": None if confidence is None else float(confidence),
         }
 
 
@@ -184,6 +196,10 @@ def default_corrector() -> Corrector:
     machine. Otherwise ``TISPELL_MODAL_URL`` calls the hosted model. With
     neither set, the deterministic fake is used so tests need no weights.
     """
+    if os.environ.get("TISPELL_ONNX_DIR", "").strip():
+        # The small Wylie byT5 (ONNX int8). Lazy-loaded; see tispell/wylie_onnx.py.
+        from .wylie_onnx import WylieOnnxCorrector
+        return WylieOnnxCorrector()
     if os.environ.get(LOCAL_ENV, "").strip() in ("1", "true", "yes"):
         return LocalSpellCorrector()
     base_url = os.environ.get(MODAL_URL_ENV)

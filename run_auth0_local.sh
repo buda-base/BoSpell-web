@@ -41,10 +41,13 @@ echo
 # Prefer the /tmp model venv, but ONLY if it still works: /tmp gets swept by
 # macOS, which can leave the venv's python present yet its packages gone. If it
 # can't import uvicorn, fall back to the system python3.
-PY="python3"
-if [[ -x /tmp/tispell-tf5/bin/python ]] && /tmp/tispell-tf5/bin/python -c "import uvicorn" 2>/dev/null; then
+PY="${TISPELL_PYTHON:-python3}"   # set TISPELL_PYTHON in .env to a venv with transformers>=5
+if [[ -z "${TISPELL_PYTHON:-}" && -x /tmp/tispell-tf5/bin/python ]] && /tmp/tispell-tf5/bin/python -c "import uvicorn" 2>/dev/null; then
   PY="/tmp/tispell-tf5/bin/python"
 fi
+# Create any missing tables/columns first (the app itself does not; Render's start
+# command does the same). Safe to re-run.
+"$PY" -c "from tispell.db.engine import create_all; create_all()"
 echo "Starting backend on http://127.0.0.1:8008 with Auth0 and the local TiSpell model..."
 echo "(auto-reload is on: edits under tispell/ restart the server automatically)"
 exec "$PY" -m uvicorn tispell.app:app --port 8008 --host 127.0.0.1 \

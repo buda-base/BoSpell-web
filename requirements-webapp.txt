@@ -19,3 +19,9 @@ pytest>=8.0
 # offline/air-gapped build. Pin @<commit-sha> instead of the branch for a
 # reproducible build.
 tibetan-particles @ git+https://github.com/WeBuddhist/Tispell.git@particles-and-guards#subdirectory=packages/tibetan-particles
+
+# BoOrtho: Tibetan orthography normalisation (abbreviations, variant spellings,
+# archaic forms, particles). Pure offline library; pulls in botok. Needs Python
+# 3.10+. Only used when TISPELL_BOORTHO=1 (off by default). Pinned to a commit
+# for a reproducible build; bump the sha to upgrade.
+boortho @ git+https://github.com/WeBuddhist/BoOrtho.git@3c9c8e6601803125aebf91c2690855067bc599b8

@@ -85,6 +85,8 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="new")
+    # Why a document is ``failed`` (the error message), else NULL.
+    status_detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     uploader: Mapped[Optional[User]] = relationship("User")
     segments: Mapped[List["Segment"]] = relationship(
@@ -119,6 +121,10 @@ class Segment(Base):
     tispell_output: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     model_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Audit trail of the review pipeline for this segment:
+    #   {"byt5_input": <text byT5 saw>, "stages": [{"step", "output", "changed"}]}
+    # NULL for segments scored before the pipeline existed (or with the bare model).
+    stage_outputs: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     document: Mapped[Document] = relationship("Document", back_populates="segments")
     reviews: Mapped[List["Review"]] = relationship(
@@ -156,6 +162,10 @@ class Review(Base):
     flag_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # The model version the reviewer was shown, for provenance.
     model_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # What the reviewer did with BoOrtho's one-click suggestions: a list of
+    # {"key": "<step>:<record id>", "outcome": "accepted" | "typed_other"}.
+    # A suggestion that was shown but is not listed was ignored.
+    suggestion_feedback: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 

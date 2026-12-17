@@ -32,7 +32,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, auth0_token, rules
 from .claims import (ClaimConflict, claim_document, pool, release_document)
-from .corrector import Corrector, default_corrector
+from . import boortho_steps
+from .corrector import Corrector
+from .pipeline import default_pipeline_corrector, norm_changes
+from .suggestions import resolve_suggestions
 from .db.engine import health_check, make_sessionmaker
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
@@ -40,7 +43,7 @@ from .precompute import run_precompute, scored_segment_count
 from .reviews import (ReviewError, latest_review_for, review_as_dict,
                       submit_review)
 from .export import (export_rows, recombined_text, export_training_corpus,
-                     training_corpus_stats)
+                     export_step_feedback, training_corpus_stats)
 
 log = logging.getLogger("tispell.app")
 
@@ -173,7 +176,46 @@ def create_app(session_factory: Optional[sessionmaker] = None,
     """
     app = FastAPI(title="TiSpell v2", version="0.2.0")
     app.state.session_factory = session_factory
-    app.state.corrector = corrector or default_corrector()
+    app.state.corrector = corrector or default_pipeline_corrector()
+
+    def _model_of(c):
+        """The byT5 model object inside a (possibly pipeline-wrapped) corrector."""
+        return getattr(c, "byt5", c)
+
+    app.state.boortho = {"enabled": boortho_steps.enabled(), "status": "off",
+                         "error": None, "version": None}
+
+    @app.on_event("startup")
+    def _check_boortho() -> None:
+        # Fail loudly at startup, not on the first upload (flag on only).
+        if not boortho_steps.enabled():
+            return
+        state = app.state.boortho
+        state["status"] = "loading"
+        try:
+            info = boortho_steps.check_ready()
+            state.update(status="ready", version=info.get("version"))
+            logging.getLogger("tispell.boortho").info(
+                "BoOrtho ready (version %s).", state["version"])
+        except Exception as exc:  # BoOrthoError or anything unexpected
+            state.update(status="error", error=str(exc))
+            logging.getLogger("tispell.boortho").error(
+                "BoOrtho is enabled but NOT usable: %s", exc)
+
+    @app.on_event("startup")
+    def _warm_model() -> None:
+        # Load a lazy model in the background so the first reviewer doesn't wait.
+        model = _model_of(app.state.corrector)
+        if (hasattr(model, "warmup")
+                and os.environ.get("TISPELL_WARMUP", "1").strip() not in ("0", "false")):
+            import threading
+
+            def _go():
+                try:
+                    model.warmup()
+                except Exception:  # status/error is recorded on the model
+                    pass
+            threading.Thread(target=_go, name="model-warmup", daemon=True).start()
 
     # Auth0 (a Regular Web App, Authorization Code flow). Mounted ONLY when the
     # three AUTH0_* vars AND a session secret are set; otherwise the dev-login
@@ -286,7 +328,14 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                 engine = probe.get_bind()
             finally:
                 probe.close()
-        return {"status": "ok", "database": health_check(engine)}
+        body = {"status": "ok", "database": health_check(engine)}
+        body["boortho"] = dict(app.state.boortho)
+        model = _model_of(app.state.corrector)
+        if hasattr(model, "status"):
+            body["model"] = {"status": model.status,
+                             "error": getattr(model, "error", None),
+                             "load_seconds": getattr(model, "load_seconds", None)}
+        return body
 
     @app.post("/api/rules/check")
     async def rules_check(request: Request) -> dict:
@@ -369,6 +418,7 @@ def create_app(session_factory: Optional[sessionmaker] = None,
             "id": document.id,
             "title": document.title,
             "status": document.status,
+            "status_detail": document.status_detail,
             "segment_count": int(segment_count),
             "scored": scored_segment_count(session, document_id),
         }
@@ -426,6 +476,12 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                     "tispell_output": s.tispell_output,
                     "confidence": s.confidence,
                     "model_version": s.model_version,
+                    # BoOrtho's rule-based changes/suggestions, so the screen can
+                    # colour them apart from the model's.
+                    "norm_changes": norm_changes(s.stage_outputs),
+                    # BoOrtho's "suggested" records, located in original_text,
+                    # for the one-click buttons in the popup.
+                    "suggestions": resolve_suggestions(s.original_text, s.stage_outputs),
                     # The caller's latest review of this segment, if any, so the
                     # review screen can resume where they left off.
                     "my_review": review_as_dict(
@@ -531,7 +587,8 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                 action=body.get("action"),
                 final_text=body.get("final_text"),
                 flag_reason=body.get("flag_reason"),
-                provenance=body.get("provenance"))
+                provenance=body.get("provenance"),
+                suggestion_feedback=body.get("suggestion_feedback"))
         except ReviewError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
@@ -627,6 +684,16 @@ def create_app(session_factory: Optional[sessionmaker] = None,
         _require_admin(session, request)
         rows = export_training_corpus(session)
         return _jsonl_response(rows, "tispell-training-corpus.jsonl")
+
+    @app.get("/api/admin/step-feedback.jsonl")
+    def admin_step_feedback(request: Request,
+                            session: Session = Depends(get_db)) -> Response:
+        """Per-pipeline-step reviewer feedback — what each normalisation / particle
+        step changed and whether the reviewers' final text kept it. Used to
+        refactor the normalisation package (admin-only)."""
+        _require_admin(session, request)
+        rows = export_step_feedback(session)
+        return _jsonl_response(rows, "tispell-step-feedback.jsonl")
 
     @app.get("/api/me")
     def me(request: Request, session: Session = Depends(get_db)) -> dict:

@@ -104,9 +104,33 @@ def session_scope(factory: Optional[sessionmaker] = None) -> Iterator[Session]:
         session.close()
 
 
+# Columns added after a table first shipped. ``create_all`` never alters an
+# existing table, so these are added by hand if missing (idempotent).
+_ADDED_COLUMNS = (
+    ("segments", "stage_outputs", "JSON"),
+    ("documents", "status_detail", "TEXT"),
+    ("reviews", "suggestion_feedback", "JSON"),
+)
+
+
+def _ensure_columns(engine: Engine) -> None:
+    from sqlalchemy import inspect
+    insp = inspect(engine)
+    for table, column, ddl_type in _ADDED_COLUMNS:
+        if not insp.has_table(table):
+            continue
+        if column in {c["name"] for c in insp.get_columns(table)}:
+            continue
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE %s ADD COLUMN %s %s"
+                              % (table, column, ddl_type)))
+
+
 def create_all(engine: Optional[Engine] = None) -> None:
-    """Create any missing tables. Idempotent; the stand-in for Alembic."""
-    Base.metadata.create_all(engine or get_engine())
+    """Create any missing tables/columns. Idempotent; the stand-in for Alembic."""
+    eng = engine or get_engine()
+    Base.metadata.create_all(eng)
+    _ensure_columns(eng)
 
 
 def drop_all(engine: Optional[Engine] = None) -> None:

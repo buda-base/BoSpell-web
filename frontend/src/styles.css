@@ -1117,3 +1117,65 @@ kbd {
   .shell { flex-direction: column; height: auto; }
   .sidebar { width: auto; }
 }
+
+
+/* One colour per pipeline step, far apart so they cannot be mistaken for each other. */
+.step-abbreviation { --sc: #0e7490; }   /* cyan   */
+.step-variants     { --sc: #6d28d9; }   /* violet */
+.step-byt5         { --sc: var(--accent); }   /* green: the model */
+.step-archaic      { --sc: #c2410c; }   /* orange */
+.step-particles    { --sc: #be185d; }   /* pink   */
+
+/* Open / accepted highlights take their step's colour. Kept and hand-edited
+   ones keep their own state colours. */
+.book-text .syl.syl-change[class*="step-"]:not(.hl-off).open,
+.book-text .syl.syl-change[class*="step-"]:not(.hl-off).accept {
+  background: color-mix(in srgb, var(--sc) 16%, transparent);
+  color: var(--sc);
+  box-shadow: inset 0 -2px 0 var(--sc);
+}
+/* A suggestion BoOrtho did NOT apply: dashed underline in its step's colour. */
+.book-text .syl.syl-hint {
+  text-decoration: underline dashed var(--sc, #b45309);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+/* A step switched off in the filter: the text stays, the colour goes (view-only). */
+.book-text .syl.syl-change.hl-off {
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+}
+.book-text .syl.syl-change { transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease; }
+.popover-origin { font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.35rem; }
+.suggest-btn { border-color: var(--sc, var(--border)); }
+
+/* The step filter. Plain CSS transitions (interruptible, fast), a press scale,
+   no motion for people who ask for none. */
+.step-filter { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 0.6rem; }
+.step-chip {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.25rem 0.65rem; font-size: 0.8rem; line-height: 1.3;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text); cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease,
+              transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.step-chip:active:not(:disabled) { transform: scale(0.97); }
+.step-chip .step-dot {
+  width: 0.65rem; height: 0.65rem; border-radius: 50%;
+  background: var(--sc); border: 2px solid var(--sc);
+  transition: background-color 140ms ease;
+}
+.step-chip .step-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.step-chip[aria-pressed="true"] {
+  border-color: var(--sc);
+  background: color-mix(in srgb, var(--sc) 12%, transparent);
+}
+.step-chip[aria-pressed="false"] { color: var(--text-muted); }
+.step-chip[aria-pressed="false"] .step-dot { background: transparent; }
+.step-chip:disabled { opacity: 0.45; cursor: default; }
+.step-chip:focus-visible { outline: 2px solid var(--sc); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .step-chip, .step-chip .step-dot, .book-text .syl.syl-change { transition: none; }
+}
