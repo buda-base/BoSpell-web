@@ -37,9 +37,11 @@ log = logging.getLogger("tispell.model")
 ONNX_DIR_ENV = "TISPELL_ONNX_DIR"
 ONNX_MODEL_VERSION = "bo-spell-checker-byt5s-wylie-v11-onnx-int8"
 
-# Cut after every shad; keep the shad with its piece.
-CHUNKS = re.compile(r"[^།]*།+|[^།]+")
-TRAIL = "་། \t"          # what is hidden from the model and restored afterwards
+# Cut after every shad, and at every line break; keep the shad and the line
+# break with their piece. Line breaks must never reach the model: the Wylie
+# round trip would turn one into a tsheg and silently join two lines.
+CHUNKS = re.compile(r"[^།\r\n]*།+[\r\n]*|[^།\r\n]*[\r\n]+|[^།\r\n]+")
+TRAIL = "་། \t\r\n"      # what is hidden from the model and restored afterwards
 
 BEAM = 3
 MAX_LEN_FACTOR = 1.6

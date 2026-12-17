@@ -336,6 +336,16 @@ describe("BoOrtho changes are shown apart from the model's", () => {
     expect(tagged[1].origin).toBe("model");
   });
 
+  it("still matches when the record covers more syllables than the highlight", () => {
+    const rec = { ...archaic, source: "ཀོར་ཙེ", target: "ཀོར་ཚེ" };
+    const tagged = attributeChanges(syllableChanges("ཀོར་ཙེ་ཡིང་།", "ཀོར་ཚེ་ཡིང་།"), [rec]);
+    expect(tagged.map((c) => c.origin)).toEqual(["boortho"]);
+    const merged = attributeChanges(
+      syllableChanges("ཀུནོམས་ཤོག\nཀུནའ་", "ཀུན་འཇོམས་ཤོག་ཀུན་དགའ་"),
+      [{ ...archaic, source: "ཀུནའ", target: "ཀུན་དགའ" }]);
+    expect(merged.map((c) => c.origin)).toEqual(["model", "boortho"]);
+  });
+
   it("treats every change as the model's when there are no BoOrtho records", () => {
     const tagged = attributeChanges(syllableChanges("ཡིང་།", "ཡིད་།"), undefined);
     expect(tagged.map((c) => c.origin)).toEqual(["model"]);

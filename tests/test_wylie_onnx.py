@@ -62,3 +62,18 @@ def test_default_corrector_uses_onnx_model_when_dir_is_set(monkeypatch):
     monkeypatch.setenv("TISPELL_ONNX_DIR", "/some/dir")
     c = default_corrector()
     assert isinstance(c, WylieOnnxCorrector) and c.status == "idle"
+
+
+def test_line_breaks_never_reach_the_model_and_are_kept():
+    seen = []
+
+    def gen(chunks):
+        seen.extend(chunks)
+        return [w.replace("x", "y") for w in chunks]
+
+    c = _ready(gen)
+    # No shad at the end of the first line: the break must still split the chunks.
+    out = c.correct("axa\nbxb།\r\ncxc\n\n")["corrected_text"]
+    assert out == "aya\nbyb།\r\ncyc\n\n"
+    assert seen == ["W:axa", "W:bxb", "W:cxc"]
+    assert all("\n" not in s and "\r" not in s for s in seen)

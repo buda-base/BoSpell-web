@@ -120,9 +120,14 @@ export function normLabel(rec) {
 // BoOrtho's when an APPLIED record's source/target sit inside it.
 export function attributeChanges(changes, norm) {
   const applied = (norm || []).filter((n) => n.status === "applied" && n.source);
+  // A record can cover more syllables than the screen flags (the unchanged ones
+  // are not highlighted), so compare without tsheg/shad and accept containment
+  // either way round.
+  const core = (t) => String(t || "").replace(/[་།༔\s]/g, "");
+  const within = (a, b) => a !== "" && (a.includes(b) || b.includes(a));
   return changes.map((ch) => {
-    const rec = applied.find((n) => ch.original.includes(n.source)
-      && (!n.target || ch.suggestion.includes(n.target)));
+    const rec = applied.find((n) => within(core(ch.original), core(n.source))
+      && (!n.target || within(core(ch.suggestion), core(n.target))));
     return rec ? { ...ch, origin: "boortho", norm: rec } : { ...ch, origin: "model" };
   });
 }
