@@ -85,6 +85,8 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="new")
+    # Why a document is ``failed`` (the error message), else NULL.
+    status_detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     uploader: Mapped[Optional[User]] = relationship("User")
     segments: Mapped[List["Segment"]] = relationship(

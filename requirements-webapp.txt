@@ -20,8 +20,8 @@ pytest>=8.0
 # reproducible build.
 tibetan-particles @ git+https://github.com/WeBuddhist/Tispell.git@particles-and-guards#subdirectory=packages/tibetan-particles
 
-# Text-normalisation package (abbreviation / alternate spelling / archaic forms).
-# PLACEHOLDER: not published yet. Until it is installed every normalisation step
-# is a passthrough (see tispell/normalize.py). Uncomment and fill in the git URL
-# once the package is pushed; pin @<commit-sha> for a reproducible build.
-# tibetan-normalizer @ git+https://github.com/<org>/<repo>.git
+# BoOrtho: Tibetan orthography normalisation (abbreviations, variant spellings,
+# archaic forms, particles). Pure offline library; pulls in botok. Needs Python
+# 3.10+. Only used when TISPELL_BOORTHO=1 (off by default). Pinned to a commit
+# for a reproducible build; bump the sha to upgrade.
+boortho @ git+https://github.com/WeBuddhist/BoOrtho.git@3c9c8e6601803125aebf91c2690855067bc599b8

@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, auth0_token, rules
 from .claims import (ClaimConflict, claim_document, pool, release_document)
+from . import boortho_steps
 from .corrector import Corrector
 from .pipeline import default_pipeline_corrector
 from .db.engine import health_check, make_sessionmaker
@@ -180,6 +181,26 @@ def create_app(session_factory: Optional[sessionmaker] = None,
         """The byT5 model object inside a (possibly pipeline-wrapped) corrector."""
         return getattr(c, "byt5", c)
 
+    app.state.boortho = {"enabled": boortho_steps.enabled(), "status": "off",
+                         "error": None, "version": None}
+
+    @app.on_event("startup")
+    def _check_boortho() -> None:
+        # Fail loudly at startup, not on the first upload (flag on only).
+        if not boortho_steps.enabled():
+            return
+        state = app.state.boortho
+        state["status"] = "loading"
+        try:
+            info = boortho_steps.check_ready()
+            state.update(status="ready", version=info.get("version"))
+            logging.getLogger("tispell.boortho").info(
+                "BoOrtho ready (version %s).", state["version"])
+        except Exception as exc:  # BoOrthoError or anything unexpected
+            state.update(status="error", error=str(exc))
+            logging.getLogger("tispell.boortho").error(
+                "BoOrtho is enabled but NOT usable: %s", exc)
+
     @app.on_event("startup")
     def _warm_model() -> None:
         # Load a lazy model in the background so the first reviewer doesn't wait.
@@ -307,6 +328,7 @@ def create_app(session_factory: Optional[sessionmaker] = None,
             finally:
                 probe.close()
         body = {"status": "ok", "database": health_check(engine)}
+        body["boortho"] = dict(app.state.boortho)
         model = _model_of(app.state.corrector)
         if hasattr(model, "status"):
             body["model"] = {"status": model.status,
@@ -395,6 +417,7 @@ def create_app(session_factory: Optional[sessionmaker] = None,
             "id": document.id,
             "title": document.title,
             "status": document.status,
+            "status_detail": document.status_detail,
             "segment_count": int(segment_count),
             "scored": scored_segment_count(session, document_id),
         }

@@ -63,15 +63,27 @@ def _step_changes(before: str, after: str) -> List[dict]:
     return out
 
 
-def export_step_feedback(session: Session) -> List[dict]:
-    """One record per (reviewed segment, reviewer, pipeline step that changed text).
+def _form_in_final(form: str, final_text: str) -> bool:
+    return bool(form) and form in final_text
 
-    For each edit a step made, ``retained_in_final`` says whether the reviewer's
-    final text kept the step's result (the new text is present, or — for a pure
-    deletion — the old text is gone). It is a heuristic at syllable level: it
-    can't tell a step's edit from a later step's edit to the same spot. It is
-    meant for ranking which normalisation rules reviewers reject most, to drive
-    refactoring of the normalisation package.
+
+def export_step_feedback(session: Session) -> List[dict]:
+    """Per-step reviewer feedback: one row per change a pipeline step made or suggested.
+
+    * Steps that ran through **BoOrtho** carry a real change log, so each row is
+      one BoOrtho record (``id``, ``replacement_type``, ``entry`` = the lexicon
+      row or ``{"group": ...}``, ``source``, ``target``, ``status``
+      applied/suggested, ``builds_on``).
+    * Steps without a change log (the byT5 model; segments scored before BoOrtho)
+      fall back to a syllable-level diff of the step's input vs output.
+
+    ``retained_in_final`` is a heuristic on the reviewer's final text: for an
+    *applied* record it says the target form is still there (the reviewer kept
+    the change); for a *suggested* record (never applied) it says the target
+    form is there (the reviewer adopted the suggestion). It looks for the string,
+    not the position, so a form that also occurs elsewhere can read as kept.
+    ``start``/``end`` are offsets into THAT step's input (the previous stage's
+    output), as BoOrtho reports them.
     """
     reviews = session.execute(
         select(Review).order_by(Review.segment_id, Review.reviewer_id, Review.id)
@@ -90,29 +102,49 @@ def export_step_feedback(session: Session) -> List[dict]:
         seg = segments.get(sid)
         if review.flagged or seg is None or not seg.stage_outputs:
             continue
+        base = {
+            "segment_id": sid,
+            "document_id": seg.document_id,
+            "reviewer_id": rid,
+            "action": review.action,
+            "model_version": seg.model_version,
+            "boortho_version": seg.stage_outputs.get("boortho_version"),
+        }
         previous = seg.original_text
         for stage in seg.stage_outputs.get("stages", []):
             output = stage["output"]
-            if output != previous:
-                changes = []
+            if "change_log" in stage:
+                for rec in stage["change_log"]:
+                    rows.append({
+                        **base,
+                        "step": stage["step"],
+                        "record_id": rec["id"],
+                        "replacement_type": rec["replacement_type"],
+                        "entry": rec["entry"],
+                        "start": rec["start"],
+                        "end": rec["end"],
+                        "source": rec["source"],
+                        "target": rec["target"],
+                        "status": rec["status"],
+                        "builds_on": rec.get("builds_on"),
+                        "retained_in_final": _form_in_final(
+                            rec["target"], review.final_text),
+                    })
+            elif output != previous:
                 for ch in _step_changes(previous, output):
-                    if ch["new"]:
-                        kept = ch["new"] in review.final_text
-                    else:
-                        kept = ch["old"] not in review.final_text
-                    changes.append({**ch, "retained_in_final": kept})
-                rows.append({
-                    "segment_id": sid,
-                    "document_id": seg.document_id,
-                    "reviewer_id": rid,
-                    "step": stage["step"],
-                    "changes": changes,
-                    "action": review.action,
-                    "model_version": seg.model_version,
-                })
+                    kept = (ch["new"] in review.final_text if ch["new"]
+                            else ch["old"] not in review.final_text)
+                    rows.append({
+                        **base,
+                        "step": stage["step"],
+                        "source": ch["old"],
+                        "target": ch["new"],
+                        "status": "applied",
+                        "retained_in_final": kept,
+                    })
             previous = output
-    rows.sort(key=lambda r: (r["document_id"], r["segment_id"],
-                             r["reviewer_id"], r["step"]))
+    rows.sort(key=lambda r: (r["document_id"], r["segment_id"], r["reviewer_id"],
+                             r["step"], r.get("record_id") or 0))
     return rows
 
 

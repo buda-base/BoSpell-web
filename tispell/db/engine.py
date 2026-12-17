@@ -108,6 +108,7 @@ def session_scope(factory: Optional[sessionmaker] = None) -> Iterator[Session]:
 # existing table, so these are added by hand if missing (idempotent).
 _ADDED_COLUMNS = (
     ("segments", "stage_outputs", "JSON"),
+    ("documents", "status_detail", "TEXT"),
 )
 
 

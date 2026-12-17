@@ -3,16 +3,23 @@
 ::
 
     raw text
-      -> abbreviation        (normalisation package, placeholder until installed)
-      -> alt_spell           (normalisation package, placeholder)
+      -> abbreviation        (BoOrtho)
+      -> variants            (BoOrtho)
       -> byt5                (the model: Modal / local; the ``Corrector`` seam)
-      -> archaic             (normalisation package, placeholder)
-      -> particles           (tibetan-particles; LAST, so it repairs any
+      -> archaic             (BoOrtho)
+      -> particles           (BoOrtho fix_particles; LAST, so it repairs any
                               particle the archaic step changed)
 
-Each step's output is recorded, so we can show which step changed what and, in
-the exports, feed reviewer decisions back into the right component (retrain
-byT5, refactor the normalisation package).
+With ``TISPELL_BOORTHO`` off (the default) the four non-model steps are the old
+behaviour instead: passthrough placeholders, and the ``tibetan-particles``
+package for ``particles``. BoOrtho REPLACES that package; they never both run.
+
+Each step's output is recorded, and for BoOrtho steps so is its change log (one
+record per replacement or suggestion). Offsets in a log are relative to THAT
+step's input, which is the previous step's output (the raw text for the first),
+so a log can always be re-read against the stored stages. This is what feeds
+reviewer decisions back into the right component (retrain byT5, refactor
+BoOrtho).
 
 The step list is configuration (``TISPELL_PIPELINE_STEPS``), not code: reorder,
 drop or add a step without a deploy of new logic. Set ``TISPELL_PIPELINE=0`` to
@@ -23,13 +30,13 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Optional
 
-from . import normalize, rules
+from . import boortho_steps, normalize, rules
 from .corrector import Correction, Corrector, default_corrector
 
-DEFAULT_STEPS = ["abbreviation", "alt_spell", "byt5", "archaic", "particles"]
+DEFAULT_STEPS = ["abbreviation", "variants", "byt5", "archaic", "particles"]
 STEPS_ENV = "TISPELL_PIPELINE_STEPS"
 ENABLED_ENV = "TISPELL_PIPELINE"
-PIPELINE_VERSION = "norm-pipeline-v0"
+PIPELINE_VERSION = "norm-pipeline-v1"
 
 BYT5_STEP = "byt5"
 PARTICLES_STEP = "particles"
@@ -60,9 +67,15 @@ class PipelineCorrector:
                              % (", ".join(unknown), ", ".join(sorted(KNOWN_STEPS))))
         if self.steps.count(BYT5_STEP) > 1:
             raise ValueError("the byt5 step may appear at most once")
-        # DB column is String(100); keep the stamp short and readable.
-        inner = getattr(byt5, "model_version", "") or "no-model"
-        self.model_version = ("%s|%s" % (PIPELINE_VERSION, inner))[:100]
+
+    @property
+    def model_version(self) -> str:
+        """Provenance stamp stored on every segment (DB column is String(100))."""
+        inner = getattr(self.byt5, "model_version", "") or "no-model"
+        tag = PIPELINE_VERSION
+        if boortho_steps.enabled():
+            tag += "+boortho" + (boortho_steps.version() or "")
+        return ("%s|%s" % (tag, inner))[:100]
 
     def correct(self, text: str) -> Correction:
         newline = text.endswith("\n")
@@ -74,17 +87,24 @@ class PipelineCorrector:
         stages: List[Dict] = []
         for step in self.steps:
             before = current
+            extra: Dict = {}
             if step == BYT5_STEP:
                 byt5_input = before
                 result = self.byt5.correct(before)
                 current = result["corrected_text"]
                 confidence = result.get("confidence")
+            elif boortho_steps.enabled():
+                # BoOrtho errors propagate on purpose: the document fails with
+                # the message; we never skip a step or guess.
+                current, change_log = boortho_steps.run_step(step, before)
+                extra = {"change_log": change_log}
             elif step == PARTICLES_STEP:
                 current = rules.fix_particles(before)
             else:
                 current = normalize.normalize_step(before, step)
-            stages.append({"step": step, "output": current,
-                           "changed": current != before})
+            stage = {"step": step, "output": current, "changed": current != before}
+            stage.update(extra)
+            stages.append(stage)
 
         if newline and not current.endswith("\n"):
             current += "\n"
@@ -93,7 +113,12 @@ class PipelineCorrector:
             "confidence": confidence,
             # The exact text byT5 saw (None when byt5 is not in the pipeline).
             # Training data must pair THIS with the human's final text.
-            "stage_outputs": {"byt5_input": byt5_input, "stages": stages},
+            "stage_outputs": {
+                "byt5_input": byt5_input,
+                "stages": stages,
+                "boortho_version": (boortho_steps.version()
+                                    if boortho_steps.enabled() else None),
+            },
         }
 
 

@@ -134,6 +134,7 @@ def run_precompute(session_factory: sessionmaker, corrector: Corrector,
             log.warning("precompute: document %s not found", document_id)
             return
         document.status = STATUS_PROCESSING
+        document.status_detail = None
 
     try:
         total = 0
@@ -153,12 +154,14 @@ def run_precompute(session_factory: sessionmaker, corrector: Corrector,
                 document.status = STATUS_READY
         log.info("precompute: document %s scored %d segment(s) -> ready",
                  document_id, total)
-    except Exception:  # noqa: BLE001 - background task must not crash silently
+    except Exception as exc:  # noqa: BLE001 - background task must not crash silently
         log.exception("precompute: scoring document %s failed", document_id)
         with session_scope(session_factory) as session:
             document = session.get(Document, document_id)
             if document is not None:
                 document.status = STATUS_FAILED
+                # Keep the reason (e.g. a BoOrtho error) so the UI can show it.
+                document.status_detail = ("%s: %s" % (type(exc).__name__, exc))[:2000]
 
 
 def scored_segment_count(session: Session, document_id: int) -> int:

@@ -91,26 +91,37 @@ No DB, GPU or network is required — the suite is self-contained.
 
 Each segment is run through `tispell/pipeline.py`:
 
-| # | step | where it runs | status |
-|---|------|---------------|--------|
-| 1 | `abbreviation` | normalisation package (Render, in-process) | placeholder (passthrough) |
-| 2 | `alt_spell` | normalisation package | placeholder (passthrough) |
-| 3 | `byt5` | Modal (or local) via the `Corrector` seam | real |
-| 4 | `archaic` | normalisation package | placeholder (passthrough) |
-| 5 | `particles` | `tibetan-particles`, always last | real |
+| # | step | does | flag off (default) | `TISPELL_BOORTHO=1` |
+|---|------|------|--------------------|---------------------|
+| 1 | `abbreviation` | expand abbreviations | passthrough | BoOrtho `fix_abbreviations` |
+| 2 | `variants` | variant spellings | passthrough | BoOrtho `fix_variants` |
+| 3 | `byt5` | the model (Modal / ONNX / local) | same | same |
+| 4 | `archaic` | archaic forms | passthrough | BoOrtho `fix_archaic` |
+| 5 | `particles` | particle fix, always last | `tibetan-particles` | BoOrtho `fix_particles(protect=True)` |
 
-* The review screen still diffs **raw upload → final pipeline output**.
-* Every step's output is stored in `segments.stage_outputs`
-  (`{"byt5_input": ..., "stages": [{"step", "output", "changed"}]}`).
-* Step order is config: `TISPELL_PIPELINE_STEPS` (see `.env.example`);
-  `TISPELL_PIPELINE=0` bypasses it.
-* **Plugging in the real normalisation package:** install it (see the
-  commented line in `requirements-webapp.txt`); it must expose
-  `normalize(text, steps=None) -> str`. Set `TISPELL_NORMALIZER_MODULE` if its
-  import name isn't `tibetan_normalizer`. No other code changes.
-* Exports: `/api/admin/export.jsonl` rows now carry `byt5_input` (train byT5 on
-  `byt5_input → final_text`); `/api/admin/step-feedback.jsonl` lists what each
-  step changed and whether reviewers kept it (heuristic, syllable level).
-* Existing databases get the new column automatically via `create_all()`.
-  Segments scored before this change have no audit trail; their `byt5_input`
-  falls back to the raw text.
+With the flag on, BoOrtho **replaces** `tibetan-particles` in this pipeline (they
+never both run). The public `/api/rules/check` endpoint still uses
+`tibetan-particles`.
+
+* The review screen diffs **raw upload → final pipeline output**.
+* `segments.stage_outputs` stores every step's output and, for BoOrtho steps, its
+  **change log** (`id, start, end, source, target, replacement_type, entry,
+  status, builds_on`). Offsets are relative to *that step's input* — the previous
+  stage's output (the raw text for the first) — so a log can always be re-read.
+  `status` is `applied` or `suggested`; suggested ones were NOT applied.
+* `protect=True` for particles: swaps inside mantras / bracketed quotes are only
+  *suggested*, never made.
+* **Errors are never skipped.** If BoOrtho or botok is unavailable, or a lexicon is
+  broken, the document is marked `failed` and `documents.status_detail` (also in
+  `GET /api/documents/{id}/status`) holds the message. `/health` shows
+  `boortho: {status, error, version}` and the model status.
+* botok downloads ~13 MB of word data the first time it runs (it prints harmless
+  warnings about Sanskrit letters). On hosts with a wiped disk, expect that on
+  each fresh deploy.
+* Exports: `/api/admin/export.jsonl` rows carry `byt5_input` (train byT5 on
+  `byt5_input → final_text`); `/api/admin/step-feedback.jsonl` has one row per
+  BoOrtho record (or per diff for the model step) with `retained_in_final`
+  (a string-presence heuristic on the reviewer's final text).
+* Step order is config: `TISPELL_PIPELINE_STEPS`; `TISPELL_PIPELINE=0` bypasses it.
+* Existing databases get new columns automatically via `create_all()`; segments
+  scored earlier have no audit trail (their `byt5_input` falls back to raw text).
