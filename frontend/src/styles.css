@@ -1119,12 +1119,12 @@ kbd {
 }
 
 
-/* BoOrtho (rule-based) changes: teal, apart from the model's green. */
+/* BoOrtho (rule-based) changes: purple, clearly apart from the model's green. */
 .book-text .syl.syl-change.via-boortho.open,
 .book-text .syl.syl-change.via-boortho.accept {
-  background: rgba(15, 118, 110, 0.16);
-  color: #0f766e;
-  box-shadow: inset 0 -2px 0 #0f766e;
+  background: rgba(124, 58, 237, 0.18);
+  color: #6d28d9;
+  box-shadow: inset 0 -2px 0 #6d28d9;
 }
 /* A BoOrtho suggestion that was NOT applied: dashed amber underline. */
 .book-text .syl.syl-hint {
@@ -1132,9 +1132,9 @@ kbd {
   text-decoration-thickness: 1.5px;
   text-underline-offset: 4px;
 }
-.popover-origin { font-size: 0.8rem; color: #0f766e; margin-bottom: 0.35rem; }
+.popover-origin { font-size: 0.8rem; color: #6d28d9; margin-bottom: 0.35rem; }
 .review-legend { margin: 0 0 0.5rem; font-size: 0.8rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .lg-swatch { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-left: 0.6rem; }
 .lg-model { background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); }
-.lg-bo { background: rgba(15, 118, 110, 0.16); box-shadow: inset 0 -2px 0 #0f766e; }
+.lg-bo { background: rgba(124, 58, 237, 0.18); box-shadow: inset 0 -2px 0 #6d28d9; }
 .lg-hint { background: transparent; border-bottom: 2px dashed #b45309; border-radius: 0; }
