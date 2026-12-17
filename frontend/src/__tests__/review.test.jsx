@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewScreen, {
   syllableChanges, segmentPieces, decorateRuns, buildProvenance,
-  attributeChanges, normHints, normLabel,
+  attributeChanges, normLabel, suggestionFeedback,
 } from "../components/ReviewScreen";
 
 let segmentsData;
@@ -356,26 +356,37 @@ describe("BoOrtho changes are shown apart from the model's", () => {
     expect(tagged[0].origin).toBe("model");
   });
 
-  it("finds where a suggestion applies in the original, and skips spots already changed", () => {
-    const original = "སེམས་ཅན་ཉེ་ཞར་བབག";
-    const hints = normHints(original, [], [variant]);
-    expect(hints).toHaveLength(1);
-    expect(original.slice(hints[0].origStart, hints[0].origEnd)).toBe("ཞར");
-    // The model already changed that syllable: no separate hint.
-    const changes = syllableChanges(original, "སེམས་ཅན་ཉེ་ཞོར་བབག");
-    expect(normHints(original, changes, [variant])).toEqual([]);
-    // Applied records and unknown forms produce no hint.
-    expect(normHints(original, [], [archaic])).toEqual([]);
-    expect(normHints("ཀ་ཁ།", [], [variant])).toEqual([]);
+  it("marks the plain syllables under a located suggestion so the screen can underline them", () => {
+    const original = "ཉེ་ཞར་བབག";
+    const sug = { key: "variants:1", orig_start: 3, orig_end: 6, source: "ཞར", target: "ཞོར",
+      replacement: "ཞོར་", replacement_type: "variant-spelling", entry: {} };
+    const pieces = segmentPieces(original, [], {}, [], [sug]);
+    expect(pieces.filter((p) => p.hint).map((p) => p.text)).toEqual(["ཞར་"]);
+    expect(pieces.filter((p) => !p.hint && p.text.trim()).length).toBe(2);
   });
 
-  it("marks the plain syllables under a suggestion so the screen can underline them", () => {
-    const original = "ཉེ་ཞར་བབག";
-    const hints = normHints(original, [], [variant]);
-    const pieces = segmentPieces(original, [], {}, [], hints);
-    const marked = pieces.filter((p) => p.hint).map((p) => p.text);
-    expect(marked).toEqual(["ཞར་"]);
-    expect(pieces.filter((p) => !p.hint && p.text.trim()).length).toBe(2);
+  it("drops the underline once the word has been edited", () => {
+    const sug = { key: "variants:1", orig_start: 3, orig_end: 6, source: "ཞར", target: "ཞོར", replacement: "ཞོར་" };
+    const pieces = segmentPieces("ཉེ་ཞར་བབག", [], {}, [{ origStart: 3, origEnd: 6, text: "ཞོར་" }], [sug]);
+    expect(pieces.filter((p) => p.hint)).toEqual([]);
+    expect(pieces.map((p) => p.text)).toEqual(["ཉེ་", "ཞོར་", "བབག"]);
+  });
+
+  it("shows a hand edit over several syllables as one piece", () => {
+    const original = "ག་ཀ་ཆ་ང";
+    const pieces = segmentPieces(original, [], {}, [{ origStart: 2, origEnd: 6, text: "ཀ་ཅ་" }], []);
+    expect(pieces.map((p) => p.text)).toEqual(["ག་", "ཀ་ཅ་", "ང"]);
+  });
+
+  it("works out accepted / typed_other and leaves untouched suggestions out", () => {
+    const sg = (key, text) => ({ key, orig_start: 3, orig_end: 7, replacement: text });
+    const seg1 = { original_text: "ཉེ་ཞར་བབག", suggestions: [sg("variants:1", "ཞོར་"), sg("archaic:1", "ཞར་པ་")] };
+    expect(suggestionFeedback(seg1, seg1.original_text, [])).toEqual([]);
+    expect(suggestionFeedback(seg1, seg1.original_text, [{ origStart: 3, origEnd: 7, text: "ཞོར་" }]))
+      .toEqual([{ key: "variants:1", outcome: "accepted" }]);      // the sibling is just not chosen
+    expect(suggestionFeedback(seg1, seg1.original_text, [{ origStart: 3, origEnd: 7, text: "ཞིར་" }]))
+      .toEqual([{ key: "variants:1", outcome: "typed_other" }, { key: "archaic:1", outcome: "typed_other" }]);
+    expect(suggestionFeedback(seg1, "something else", [{ origStart: 3, origEnd: 7, text: "x" }])).toBeUndefined();
   });
 
   it("labels records readably", () => {
@@ -405,6 +416,11 @@ describe("ReviewScreen with BoOrtho changes", () => {
         seg({
           id: 2, index: 1,
           original_text: "ཉེ་ཞར་བབག།", tispell_output: "ཉེ་ཞར་བབག།",
+          suggestions: [{
+            key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+            source: "ཞར", target: "ཞོར", entry: { lexicon: "v.tsv", row: 1033 },
+            orig_start: 3, orig_end: 7, word: "ཞར་", replacement: "ཞོར་",
+          }],
           norm_changes: [{
             step: "variants", replacement_type: "variant-spelling", status: "suggested",
             source: "ཞར", target: "ཞོར", start: 3, end: 5,
@@ -453,5 +469,117 @@ describe("ReviewScreen with BoOrtho changes", () => {
     expect(container.querySelector(".review-legend")).toBeNull();
     expect(container.querySelector(".via-boortho")).toBeNull();
     expect(container.querySelector(".syl-hint")).toBeNull();
+  });
+});
+
+
+describe("BoOrtho suggestions in the popup", () => {
+  const ORIGINAL = "སེམས་ཅན་ཉེ་ཞར་བབག།";
+  const sug = (key, type, target, replacement) => ({
+    key, step: key.split(":")[0], replacement_type: type, source: "ཞར", target,
+    entry: {}, orig_start: ORIGINAL.indexOf("ཞར"), orig_end: ORIGINAL.indexOf("ཞར") + 3,
+    word: "ཞར་", replacement,
+  });
+  const clickWord = (container, text) => {
+    const el = [...container.querySelectorAll(".book-text .syl")].find((b) => b.textContent === text);
+    fireEvent.click(el);
+    return screen.findByRole("dialog");
+  };
+  const load = (suggestions) => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 7, original_text: ORIGINAL, tispell_output: ORIGINAL, suggestions })],
+    };
+  };
+
+  it("looks exactly as before when there is no suggestion", async () => {
+    load([]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    expect(dialog.querySelector(".popover-suggest")).toBeNull();
+    expect(within(dialog).getByText("Or type the spelling you want.")).toBeInTheDocument();
+    expect(dialog.querySelector("input")).toBeTruthy();
+  });
+
+  it("shows one suggestion as a button with its step name, above the typing box", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    const buttons = dialog.querySelectorAll(".suggest-btn");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toContain("ཞོར");
+    expect(buttons[0].textContent).toContain("variant-spelling");
+    expect(dialog.querySelector("input")).toBeTruthy();              // typing stays
+    const order = [...dialog.querySelectorAll(".suggest-btn, input")];
+    expect(order[0]).toBe(buttons[0]);                               // above the box
+  });
+
+  it("shows both when there are two", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་"), sug("archaic:1", "archaic", "ཞར་པ", "ཞར་པ་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    expect([...dialog.querySelectorAll(".suggest-btn")].map((b) => b.textContent))
+      .toEqual(["ཞོརvariant-spelling", "ཞར་པarchaic"]);
+  });
+
+  it("offers nothing on a word that has no suggestion", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཉེ་");
+    expect(dialog.querySelector(".popover-suggest")).toBeNull();
+  });
+
+  it("uses the located offsets, not the record's step-local ones, and saves text + feedback", async () => {
+    // The record says start 3 (offset in its own step input); the word really is later.
+    const s = sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་");
+    s.step = "variants";
+    load([s]);
+    expect(s.orig_start).not.toBe(3);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    fireEvent.click(dialog.querySelector(".suggest-btn"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    const [segmentId, payload] = submitReview.mock.calls[0];
+    expect(segmentId).toBe(7);
+    expect(payload.action).toBe("edit");
+    expect(payload.final_text).toBe("སེམས་ཅན་ཉེ་ཞོར་བབག།");          // the word, tsheg kept
+    expect(payload.suggestion_feedback).toEqual([{ key: "variants:1", outcome: "accepted" }]);
+    expect(payload.provenance).toEqual([expect.objectContaining({
+      original: "ཞར་", final: "ཞོར་", decision: "human_fixed_missed" })]);
+  });
+
+  it("typing something else records typed_other", async () => {
+    load([sug("variants:1", "variant-spelling", "ཞོར", "ཞོར་")]);
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཞར་");
+    fireEvent.change(dialog.querySelector("input"), { target: { value: "ཞིར་" } });
+    fireEvent.click(within(dialog).getByText("Save edit"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    const payload = submitReview.mock.calls[0][1];
+    expect(payload.final_text).toBe("སེམས་ཅན་ཉེ་ཞིར་བབག།");
+    expect(payload.suggestion_feedback).toEqual([{ key: "variants:1", outcome: "typed_other" }]);
+  });
+
+  it("a multi-syllable suggestion replaces the whole run from any of its syllables", async () => {
+    const text = "ག་ཀ་ཆ་ང།";
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 8, original_text: text, tispell_output: text, suggestions: [{
+        key: "variants:1", step: "variants", replacement_type: "variant-spelling",
+        source: "ཀ་ཆ", target: "ཀ་ཅ", entry: {}, orig_start: 2, orig_end: 6,
+        word: "ཀ་ཆ་", replacement: "ཀ་ཅ་" }] })],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    const dialog = await clickWord(container, "ཆ་");                 // the second syllable
+    fireEvent.click(dialog.querySelector(".suggest-btn"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ག་ཀ་ཅ་ང།");
   });
 });

@@ -1138,3 +1138,8 @@ kbd {
 .lg-model { background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); }
 .lg-bo { background: rgba(124, 58, 237, 0.18); box-shadow: inset 0 -2px 0 #6d28d9; }
 .lg-hint { background: transparent; border-bottom: 2px dashed #b45309; border-radius: 0; }
+
+.popover-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
+.popover-suggest .popover-origin { flex-basis: 100%; margin: 0; }
+.suggest-btn { display: inline-flex; align-items: baseline; gap: 0.4rem; border-color: #6d28d9; }
+.suggest-step { font-size: 0.7rem; color: var(--muted, #6b7280); }

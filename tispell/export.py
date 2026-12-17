@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from .db.models import Document, Review, Segment, User
 from .reviews import latest_review_for
+from .suggestions import record_key, resolve_suggestions
 
 
 def recombined_text(session: Session, document_id: int, reviewer_id: int) -> str:
@@ -77,6 +78,14 @@ def export_step_feedback(session: Session) -> List[dict]:
     * Steps without a change log (the byT5 model; segments scored before BoOrtho)
       fall back to a syllable-level diff of the step's input vs output.
 
+    ``reviewer_outcome`` (suggested records only) says what the reviewer did with
+    the one-click suggestion: ``accepted`` (clicked it), ``typed_other`` (typed
+    a different spelling at that word), ``ignored`` (it was offered and left
+    alone) or ``not_offered`` (it could not be placed cleanly, or the word had
+    already been changed, so there was nothing to click). ``record_key`` is
+    ``<step>:<record id>``: BoOrtho numbers records per call, so ``id`` alone
+    repeats across steps.
+
     ``retained_in_final`` is a heuristic on the reviewer's final text: for an
     *applied* record it says the target form is still there (the reviewer kept
     the change); for a *suggested* record (never applied) it says the target
@@ -111,14 +120,27 @@ def export_step_feedback(session: Session) -> List[dict]:
             "boortho_version": seg.stage_outputs.get("boortho_version"),
         }
         previous = seg.original_text
+        # Suggestions the reviewer could actually click (the rest were never
+        # offered: located nowhere cleanly, or the word was already changed).
+        offered = {s["key"] for s in resolve_suggestions(
+            seg.original_text, seg.stage_outputs)}
+        acted = {f["key"]: f["outcome"] for f in (review.suggestion_feedback or [])}
         for stage in seg.stage_outputs.get("stages", []):
             output = stage["output"]
             if "change_log" in stage:
                 for rec in stage["change_log"]:
+                    key = record_key(stage["step"], rec["id"])
+                    outcome = None
+                    if rec["status"] == "suggested":
+                        outcome = (acted.get(key, "ignored") if key in offered
+                                   else "not_offered")
                     rows.append({
                         **base,
                         "step": stage["step"],
                         "record_id": rec["id"],
+                        # BoOrtho's ids restart every call, so step+id is the key.
+                        "record_key": key,
+                        "reviewer_outcome": outcome,
                         "replacement_type": rec["replacement_type"],
                         "entry": rec["entry"],
                         "start": rec["start"],

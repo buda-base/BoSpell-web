@@ -162,6 +162,10 @@ class Review(Base):
     flag_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # The model version the reviewer was shown, for provenance.
     model_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # What the reviewer did with BoOrtho's one-click suggestions: a list of
+    # {"key": "<step>:<record id>", "outcome": "accepted" | "typed_other"}.
+    # A suggestion that was shown but is not listed was ignored.
+    suggestion_feedback: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 

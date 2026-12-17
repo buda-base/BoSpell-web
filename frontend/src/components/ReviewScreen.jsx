@@ -132,25 +132,22 @@ export function attributeChanges(changes, norm) {
   });
 }
 
-// Where BoOrtho only SUGGESTED a change (ambiguous entry): find the form in the
-// original text so it can be marked, unless the model already changed that spot.
-export function normHints(original, changes, norm) {
-  const body = bodyOf(original);
-  const hints = [];
-  for (const rec of norm || []) {
-    if (rec.status !== "suggested" || !rec.source) continue;
-    let best = -1;
-    let at = body.indexOf(rec.source);
-    while (at !== -1) {
-      if (best === -1 || Math.abs(at - rec.start) < Math.abs(best - rec.start)) best = at;
-      at = body.indexOf(rec.source, at + 1);
-    }
-    if (best === -1) continue;
-    const end = best + rec.source.length;
-    if (changes.some((c) => best < c.origEnd && end > c.origStart)) continue;
-    hints.push({ origStart: best, origEnd: end, norm: rec });
+// What the reviewer did with BoOrtho's one-click suggestions on a segment,
+// worked out from the hand edits they now have: a suggestion is "accepted" when
+// an edit on its word(s) is exactly its replacement, "typed_other" when they
+// typed something else there. Untouched suggestions are left out (= ignored).
+export function suggestionFeedback(seg, base, manualList) {
+  if (base !== seg.original_text) return undefined;
+  const out = [];
+  for (const sug of seg.suggestions || []) {
+    const edit = (manualList || []).find((m) => m.origStart < sug.orig_end && m.origEnd > sug.orig_start);
+    if (!edit) continue;
+    const sameWord = (seg.suggestions || []).filter(
+      (o) => o.orig_start === sug.orig_start && o.orig_end === sug.orig_end);
+    if (edit.text === sug.replacement) out.push({ key: sug.key, outcome: "accepted" });
+    else if (!sameWord.some((o) => o.replacement === edit.text)) out.push({ key: sug.key, outcome: "typed_other" });
   }
-  return hints;
+  return out;
 }
 
 function withNewline(original, body) {
@@ -284,13 +281,22 @@ export function segmentPieces(original, changes, decisions, manuals, hints) {
       continue;
     }
     const text = body.slice(span.start, span.end);
-    for (const part of splitPlain(text, span.start)) {
+    const parts = splitPlain(text, span.start);
+    for (let k = 0; k < parts.length; k += 1) {
+      const part = parts[k];
+      // A hand edit over several syllables (a multi-syllable suggestion) is one piece.
+      const wide = (manuals || []).find((m) => m.origStart === part.start && m.origEnd > part.end);
+      if (wide) {
+        pieces.push({ kind: "plain", text: wide.text, origStart: wide.origStart, origEnd: wide.origEnd, hint: null });
+        while (k + 1 < parts.length && parts[k + 1].start < wide.origEnd) k += 1;
+        continue;
+      }
       const edit = (manuals || []).find((m) => m.origStart === part.start && m.origEnd === part.end);
       const hint = part.text.trim()
-        ? (hints || []).find((h) => part.start < h.origEnd && part.end > h.origStart) : null;
+        ? (hints || []).find((h) => part.start < h.orig_end && part.end > h.orig_start) : null;
       pieces.push({
         kind: "plain", text: edit ? edit.text : part.text,
-        origStart: part.start, origEnd: part.end, hint: hint ? hint.norm : null,
+        origStart: part.start, origEnd: part.end, hint: edit ? null : (hint || null),
       });
     }
   }
@@ -474,6 +480,14 @@ export default function ReviewScreen() {
 
   const segmentById = useCallback((id) => (segments || []).find((s) => s.id === id), [segments]);
 
+  // BoOrtho's suggestions for the word(s) the popup is open on.
+  const suggestionsAt = useCallback((info) => {
+    const seg = info && (segments || []).find((x) => x.id === info.segmentId);
+    if (!seg || baseFor(seg) !== seg.original_text) return [];
+    return (seg.suggestions || []).filter(
+      (sg) => sg.orig_start < info.origEnd && sg.orig_end > info.origStart);
+  }, [segments, baseFor]);
+
   const openEditor = useCallback((info, text, element) => {
     const rect = element ? element.getBoundingClientRect() : null;
     setMissed({
@@ -554,6 +568,7 @@ export default function ReviewScreen() {
       const review = await submitReview(seg.id, {
         ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
         provenance,
+        suggestion_feedback: suggestionFeedback(seg, base, nextManuals),
       });
       applyReview(seg.id, review);
       setHistory((h) => [...h, { segmentId: seg.id, decisions, manuals: manuals[seg.id] || [] }]);
@@ -574,22 +589,25 @@ export default function ReviewScreen() {
     }
   }, [segmentById, busy, decisions, manuals, applyReview, baseFor, changes, goTo, missed]);
 
-  const saveMissed = useCallback(async () => {
+  const saveMissed = useCallback(async (override) => {
     if (!missed || busy) return;
+    const rs = override ? override.origStart : missed.origStart;
+    const re = override ? override.origEnd : missed.origEnd;
+    const typed = override ? override.text : missedText;
     const seg = segmentById(missed.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
     const segChanges = syllableChanges(base, seg.tispell_output);
-    const change = segChanges.find((ch) => ch.origStart === missed.origStart && ch.origEnd === missed.origEnd);
-    const changeKey = `${seg.id}:${missed.origStart}`;
+    const change = segChanges.find((ch) => ch.origStart === rs && ch.origEnd === re);
+    const changeKey = `${seg.id}:${rs}`;
     const nextDecisions = { ...decisions };
-    let nextList = (manuals[seg.id] || []).filter((edit) => edit.origStart !== missed.origStart);
-    if (change && missedText === change.suggestion) {
+    let nextList = (manuals[seg.id] || []).filter((edit) => !(edit.origStart < re && edit.origEnd > rs));
+    if (change && typed === change.suggestion) {
       nextDecisions[changeKey] = "accept";
-    } else if (change && missedText === change.original) {
+    } else if (change && typed === change.original) {
       nextDecisions[changeKey] = "keep";
     } else {
-      nextList = [...nextList, { origStart: missed.origStart, origEnd: missed.origEnd, text: missedText }];
+      nextList = [...nextList, { origStart: rs, origEnd: re, text: typed }];
       if (change) nextDecisions[changeKey] = "edit";
     }
     const local = {};
@@ -605,6 +623,7 @@ export default function ReviewScreen() {
       const review = await submitReview(seg.id, {
         ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
         provenance,
+        suggestion_feedback: suggestionFeedback(seg, base, nextList),
       });
       applyReview(seg.id, review);
       setHistory((h) => [...h, { segmentId: seg.id, decisions, manuals: manuals[seg.id] || [] }]);
@@ -797,7 +816,7 @@ export default function ReviewScreen() {
             const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
             const segChanges = attributeChanges(
               syllableChanges(base, seg.tispell_output), seg.norm_changes);
-            const hints = normHints(base, segChanges, seg.norm_changes);
+            const hints = base === seg.original_text ? (seg.suggestions || []) : [];
             const local = {};
             for (const ch of segChanges) {
               const choice = decisions[`${seg.id}:${ch.origStart}`];
@@ -819,7 +838,7 @@ export default function ReviewScreen() {
                         className={"syl" + (piece.hint ? " syl-hint" : "")
                           + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
                         title={piece.hint
-                          ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to edit this syllable.`
+                          ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to choose.`
                           : "Click to edit this syllable."}
                         onClick={(e) => openEditor(
                           { segmentId: seg.id, origStart: piece.origStart, origEnd: piece.origEnd },
@@ -900,6 +919,24 @@ export default function ReviewScreen() {
                 </button>
               </div>
             )}
+            {suggestionsAt(missed).length > 0 && (
+              <div className="popover-suggest">
+                <div className="popover-origin">BoOrtho suggests</div>
+                {suggestionsAt(missed).map((sg) => (
+                  <button
+                    key={sg.key}
+                    type="button"
+                    className="btn sm suggest-btn"
+                    disabled={busy}
+                    title={`${sg.source} → ${sg.target}`}
+                    onClick={() => saveMissed({ origStart: sg.orig_start, origEnd: sg.orig_end, text: sg.replacement })}
+                  >
+                    <span className="tib">{sg.target}</span>
+                    <small className="suggest-step">{sg.replacement_type}</small>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flag-prompt">Or type the spelling you want.</div>
             <input
               ref={inputRef}
@@ -911,7 +948,7 @@ export default function ReviewScreen() {
               onKeyDown={(e) => { if (e.key === "Enter" && missedText !== missed.originalText) saveMissed(); }}
             />
             <div className="edit-actions">
-              <button className="btn primary sm" disabled={busy || missedText === missed.originalText} onClick={saveMissed}>
+              <button className="btn primary sm" disabled={busy || missedText === missed.originalText} onClick={() => saveMissed()}>
                 Save edit
               </button>
               <button className="btn ghost sm" onClick={() => setMissed(null)}>Cancel</button>

@@ -35,6 +35,7 @@ from .claims import (ClaimConflict, claim_document, pool, release_document)
 from . import boortho_steps
 from .corrector import Corrector
 from .pipeline import default_pipeline_corrector, norm_changes
+from .suggestions import resolve_suggestions
 from .db.engine import health_check, make_sessionmaker
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
@@ -478,6 +479,9 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                     # BoOrtho's rule-based changes/suggestions, so the screen can
                     # colour them apart from the model's.
                     "norm_changes": norm_changes(s.stage_outputs),
+                    # BoOrtho's "suggested" records, located in original_text,
+                    # for the one-click buttons in the popup.
+                    "suggestions": resolve_suggestions(s.original_text, s.stage_outputs),
                     # The caller's latest review of this segment, if any, so the
                     # review screen can resume where they left off.
                     "my_review": review_as_dict(
@@ -583,7 +587,8 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                 action=body.get("action"),
                 final_text=body.get("final_text"),
                 flag_reason=body.get("flag_reason"),
-                provenance=body.get("provenance"))
+                provenance=body.get("provenance"),
+                suggestion_feedback=body.get("suggestion_feedback"))
         except ReviewError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 

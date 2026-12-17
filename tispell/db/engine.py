@@ -109,6 +109,7 @@ def session_scope(factory: Optional[sessionmaker] = None) -> Iterator[Session]:
 _ADDED_COLUMNS = (
     ("segments", "stage_outputs", "JSON"),
     ("documents", "status_detail", "TEXT"),
+    ("reviews", "suggestion_feedback", "JSON"),
 )
 
 
