@@ -1,8 +1,8 @@
-# Render Blueprint for TiSpell: Postgres + FastAPI backend + React frontend.
+# Render Blueprint for BoSpell: Postgres + FastAPI backend + React frontend.
 # Render reads this file when you choose New -> Blueprint and pick this repo.
 
 databases:
-  - name: tispell-db
+  - name: bospell-db
     databaseName: tispell
     user: tispell
     plan: free
@@ -10,7 +10,7 @@ databases:
 services:
   # --- Backend (FastAPI) ---
   - type: web
-    name: tispell-api
+    name: bospell-api
     runtime: python
     plan: free
     buildCommand: pip install -r requirements-webapp.txt
@@ -25,7 +25,7 @@ services:
         value: "3.13.6"
       - key: DATABASE_URL
         fromDatabase:
-          name: tispell-db
+          name: bospell-db
           property: connectionString
       - key: SESSION_SECRET
         generateValue: true
@@ -38,10 +38,10 @@ services:
         sync: false
       - key: AUTH0_CLIENT_SECRET
         sync: false
-      # Must be the FRONTEND URL, e.g. https://tispell-web.onrender.com/callback
+      # Must be the FRONTEND URL, e.g. https://bospell-web.onrender.com/callback
       - key: AUTH0_CALLBACK_URL
         sync: false
-      # Must be the FRONTEND URL, e.g. https://tispell-web.onrender.com
+      # Must be the FRONTEND URL, e.g. https://bospell-web.onrender.com
       - key: AUTH0_LOGOUT_RETURN_URL
         sync: false
       # Optional: the byT5 model hosted on Modal (see MODAL.md). Leave blank to use the fake corrector.
@@ -54,7 +54,7 @@ services:
 
   # --- Frontend (React, static) ---
   - type: web
-    name: tispell-web
+    name: bospell-web
     runtime: static
     rootDir: frontend
     buildCommand: npm ci && npm run build
@@ -65,23 +65,23 @@ services:
         value: "22"
     # Send API and login routes to the backend, so the browser only ever talks
     # to one origin and the login cookie works without CORS.
-    # If Render gives the backend a different URL, replace tispell-api.onrender.com below.
+    # If Render gives the backend a different URL, replace bospell-api.onrender.com below.
     routes:
       - type: rewrite
         source: /api/*
-        destination: https://tispell-api.onrender.com/api/*
+        destination: https://bospell-api.onrender.com/api/*
       - type: rewrite
         source: /login
-        destination: https://tispell-api.onrender.com/login
+        destination: https://bospell-api.onrender.com/login
       - type: rewrite
         source: /callback
-        destination: https://tispell-api.onrender.com/callback
+        destination: https://bospell-api.onrender.com/callback
       - type: rewrite
         source: /logout
-        destination: https://tispell-api.onrender.com/logout
+        destination: https://bospell-api.onrender.com/logout
       - type: rewrite
         source: /health
-        destination: https://tispell-api.onrender.com/health
+        destination: https://bospell-api.onrender.com/health
       # Everything else is the React app (client-side routing).
       - type: rewrite
         source: /*
