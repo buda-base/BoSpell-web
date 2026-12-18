@@ -474,3 +474,38 @@ def test_norm_changes_is_empty_without_boortho(client):
                       headers=ALICE).json()["segments"]
     assert segs[0]["norm_changes"] == []
     assert pipeline.norm_changes(None) == []
+
+
+# --------------------------------------------------------------------------
+# A sentence that starts on a new line (leading whitespace)
+# --------------------------------------------------------------------------
+def test_the_model_never_sees_or_drops_surrounding_whitespace():
+    """A sentence that starts with a line break keeps it; the model only gets
+    the words, so dropping the line break can no longer show as a change."""
+    class StripsWhitespace:
+        model_version = "strip-0"
+        seen = []
+
+        def correct(self, text):
+            self.seen.append(text)
+            return {"corrected_text": text.strip(), "confidence": None}
+
+    m = StripsWhitespace()
+    pc = PipelineCorrector(m, steps=["byt5"])
+    assert pc.correct("\nཀ་ཁ།")["corrected_text"] == "\nཀ་ཁ།"
+    assert pc.correct("  ཀ་ཁ། \n")["corrected_text"] == "  ཀ་ཁ། \n"
+    assert m.seen == ["ཀ་ཁ།", "ཀ་ཁ།"]
+    assert pc.correct("\n")["corrected_text"] == "\n"     # nothing to send
+
+
+def test_real_boortho_fixes_a_word_at_the_start_of_a_new_line(real_boortho):
+    """BoOrtho on its own misses a word right after leading whitespace; the
+    same abbreviation must be expanded in both sentences, with offsets that
+    still point into the text the step was given."""
+    for text in ["ཅད་ཀུནོམས་ཀྱི།", "\nཀུནོམས་ཀྱི།", "\n  ཀུནོམས་ཀྱི། \n"]:
+        out, log = real_boortho.run_step("abbreviation", text)
+        assert "ཀུན་འཇོམས" in out, text
+        assert len(log) == 1
+        assert text[log[0]["start"]:log[0]["end"]] == "ཀུནོམས"
+    out, _ = real_boortho.run_step("abbreviation", "\n  ཀུནོམས་ཀྱི། \n")
+    assert out.startswith("\n  ") and out.endswith(" \n")

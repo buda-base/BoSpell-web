@@ -70,11 +70,17 @@ export function syllableChanges(original, suggestion) {
     }
     const origStart = origPos;
     const sugStart = sugPos;
+    let touched = "";
     while (i < parts.length && parts[i].type !== "equal") {
       if (parts[i].type !== "ins") origPos += parts[i].text.length;
       if (parts[i].type !== "del") sugPos += parts[i].text.length;
+      touched += parts[i].text;
       i += 1;
     }
+    // Only spaces or line breaks changed (the model turned a line break into a
+    // space): that is layout, not spelling. It is not a change, and it must not
+    // be widened into the syllables around it and glued onto a real change.
+    if (!touched.trim()) continue;
     const [os, oe] = widen(a, origStart, origPos);
     const [ss, se] = widen(b, sugStart, sugPos);
     raw.push({ origStart: os, origEnd: oe, sugStart: ss, sugEnd: se });
@@ -123,12 +129,26 @@ export function stepOf(change) {
   return change && change.origin === "boortho" && change.norm ? change.norm.step : "byt5";
 }
 
-// The changes in play, in document order: those whose step is switched on in
-// the filter, plus any already decided (an off step is not applied, but a
-// decision the reviewer made stands until they change it).
-export function appliedChanges(changes, hiddenSteps, decisions) {
+// The changes in play, in document order: only those whose step is switched on
+// in the filter. An off step is not applied at all, decided or not: its changes
+// read as the original text, are not counted, and are saved and downloaded as
+// the original. Decisions on them are remembered and come back with the step.
+export function appliedChanges(changes, hiddenSteps) {
   if (!hiddenSteps || hiddenSteps.size === 0) return changes;
-  return changes.filter((ch) => !hiddenSteps.has(stepOf(ch)) || (decisions && decisions[ch.id]));
+  return changes.filter((ch) => !hiddenSteps.has(stepOf(ch)));
+}
+
+// The decisions that actually shape the saved text of one segment: an accepted
+// change from an off step is left out (its original text stays). Keep and hand
+// edits are unaffected: keep already is the original, and a hand edit is the
+// reviewer's own text, not the step's.
+export function effectiveDecisions(segChanges, local, hiddenSteps) {
+  if (!hiddenSteps || hiddenSteps.size === 0) return local;
+  const out = { ...local };
+  for (const ch of segChanges) {
+    if (out[ch.origStart] === "accept" && hiddenSteps.has(stepOf(ch))) delete out[ch.origStart];
+  }
+  return out;
 }
 
 export function normLabel(rec) {
@@ -230,7 +250,7 @@ function splitPlain(text, baseStart) {
 
 // Model accepts and hand edits are stored against the original sentence, so
 // applying one never shifts the others.
-function composeBody(original, changes, decisions, manuals) {
+export function composeBody(original, changes, decisions, manuals) {
   const events = [];
   const handEdited = new Set((manuals || []).map((m) => m.origStart));
   for (const ch of changes) {
@@ -431,8 +451,6 @@ export default function ReviewScreen() {
   const [busy, setBusy] = useState(false);
   const [decisions, setDecisions] = useState({});
   // Latest decisions for effects that should not re-run on every decision.
-  const decisionsRef = useRef(decisions);
-  decisionsRef.current = decisions;
   const [manuals, setManuals] = useState({});
   const [sources, setSources] = useState({});
   const [history, setHistory] = useState([]);
@@ -440,17 +458,11 @@ export default function ReviewScreen() {
   const inputRef = useRef(null);
   const openTimer = useRef(null);
   const closeTimer = useRef(null);
-  // Steps switched off in the filter. An off step is NOT applied: its undecided
-  // changes read as the original text (and so stay original when the segment is
-  // saved or downloaded). Changes the reviewer already decided keep that decision.
+  // Steps switched off in the filter. An off step is NOT applied: its changes
+  // read as the original text and are saved and downloaded that way. Toggling a
+  // step re-saves the segments it touches (see `resaveForSteps`), so the screen,
+  // the database and the download always agree.
   const [hiddenSteps, setHiddenSteps] = useState(() => new Set());
-  const toggleStep = useCallback((key) => {
-    setHiddenSteps((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-  }, []);
   const [missed, setMissed] = useState(null);
   const [missedText, setMissedText] = useState("");
 
@@ -550,7 +562,7 @@ export default function ReviewScreen() {
   }, [segments, sources]);
 
   // The changes in play: every step that is on, plus anything already decided.
-  const activeChanges = appliedChanges(changes, hiddenSteps, decisions);
+  const activeChanges = appliedChanges(changes, hiddenSteps);
   const openChanges = activeChanges.filter((ch) => !decisions[ch.id]);
 
   // How many highlights each step has in this document (changes + suggestions).
@@ -647,11 +659,12 @@ export default function ReviewScreen() {
       const key = `${seg.id}:${ch.origStart}`;
       if (next[key]) local[ch.origStart] = next[key];
     }
+    const eff = effectiveDecisions(segChanges, local, hiddenSteps);
     const finalText = withNewline(
       seg.original_text,
-      composeBody(base, segChanges, local, nextManuals)
+      composeBody(base, segChanges, eff, nextManuals)
     );
-    const provenance = buildProvenance(base, segChanges, local, nextManuals);
+    const provenance = buildProvenance(base, segChanges, eff, nextManuals);
     setBusy(true);
     setError(null);
     try {
@@ -677,7 +690,7 @@ export default function ReviewScreen() {
     } finally {
       setBusy(false);
     }
-  }, [segmentById, busy, decisions, manuals, applyReview, baseFor, changes, goTo, missed]);
+  }, [segmentById, busy, decisions, manuals, applyReview, baseFor, changes, goTo, missed, hiddenSteps]);
 
   const saveMissed = useCallback(async (override) => {
     if (!missed || busy) return;
@@ -705,8 +718,9 @@ export default function ReviewScreen() {
       const choice = nextDecisions[`${seg.id}:${ch.origStart}`];
       if (choice) local[ch.origStart] = choice;
     }
-    const finalText = withNewline(seg.original_text, composeBody(base, segChanges, local, nextList));
-    const provenance = buildProvenance(base, segChanges, local, nextList);
+    const eff = effectiveDecisions(segChanges, local, hiddenSteps);
+    const finalText = withNewline(seg.original_text, composeBody(base, segChanges, eff, nextList));
+    const provenance = buildProvenance(base, segChanges, eff, nextList);
     setBusy(true);
     setError(null);
     try {
@@ -732,7 +746,7 @@ export default function ReviewScreen() {
   // Prev/Next (and Enter) move only through the highlights on screen: an off
   // step's undecided changes are not applied, so there is nothing to visit.
   const jump = useCallback((direction) => {
-    const shown = appliedChanges(changes, hiddenSteps, decisions);
+    const shown = appliedChanges(changes, hiddenSteps);
     if (shown.length === 0) return;
     const at = focusId ? shown.findIndex((c) => c.id === focusId) : -1;
     const n = shown.length;
@@ -745,10 +759,10 @@ export default function ReviewScreen() {
   }, [changes, hiddenSteps, focusId, decisions, goTo]);
 
   // Turning a step off closes the popup if it was open on one of that step's
-  // undecided changes (that change is no longer applied).
+  // changes (that change is no longer shown).
   useEffect(() => {
     setMissed((current) => (current && current.change && hiddenSteps.has(stepOf(current.change))
-      && !decisionsRef.current[current.change.id] ? null : current));
+      ? null : current));
   }, [hiddenSteps]);
 
   useEffect(() => {
@@ -786,10 +800,11 @@ export default function ReviewScreen() {
         await clearReview(seg.id);
         applyReview(seg.id, null);
       } else {
-        const finalText = withNewline(seg.original_text, composeBody(base, segChanges, local, last.manuals));
+        const eff = effectiveDecisions(segChanges, local, hiddenSteps);
+        const finalText = withNewline(seg.original_text, composeBody(base, segChanges, eff, last.manuals));
         const review = await submitReview(seg.id, {
           ...saveAction(seg.original_text, seg.tispell_output ?? seg.original_text, finalText),
-          provenance: buildProvenance(base, segChanges, local, last.manuals),
+          provenance: buildProvenance(base, segChanges, eff, last.manuals),
         });
         applyReview(seg.id, review);
       }
@@ -802,13 +817,61 @@ export default function ReviewScreen() {
     } finally {
       setBusy(false);
     }
-  }, [history, busy, segmentById, baseFor, applyReview]);
+  }, [history, busy, segmentById, baseFor, applyReview, hiddenSteps]);
 
   // Filename for the corrected download. Titles are unique per user (the backend
   // numbers repeats as "demo-book (2)"), so the title alone distinguishes files;
   // "-corrected" marks it as the output rather than the original.
   const titleSlug = (doc?.title || "document").replace(/[^\wༀ-࿿-]+/g, "_").replace(/_+$/g, "").slice(0, 55) || "document";
   const slug = `${titleSlug}-corrected`;
+
+  // After a step is switched on or off, bring every saved segment in line with
+  // it: an off step's accepted changes go back to the original text, and come
+  // back when the step is switched on again. Only segments the reviewer already
+  // saved, and whose saved text would change, are written.
+  const resaveForSteps = useCallback(async (nextHidden) => {
+    const writes = [];
+    for (const seg of segments || []) {
+      if (!seg.my_review) continue;
+      const base = baseFor(seg);
+      const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+      const segManuals = manuals[seg.id] || [];
+      const local = {};
+      for (const ch of segChanges) {
+        const choice = decisions[`${seg.id}:${ch.origStart}`];
+        if (choice) local[ch.origStart] = choice;
+      }
+      if (!Object.keys(local).length && !segManuals.length) continue;
+      const eff = effectiveDecisions(segChanges, local, nextHidden);
+      const finalText = withNewline(seg.original_text, composeBody(base, segChanges, eff, segManuals));
+      if (finalText === seg.my_review.final_text) continue;
+      writes.push({ seg, finalText, provenance: buildProvenance(base, segChanges, eff, segManuals) });
+    }
+    if (!writes.length) return;
+    setBusy(true);
+    setError(null);
+    try {
+      for (const w of writes) {
+        const review = await submitReview(w.seg.id, {
+          ...saveAction(w.seg.original_text, w.seg.tispell_output ?? w.seg.original_text, w.finalText),
+          provenance: w.provenance,
+        });
+        applyReview(w.seg.id, review);
+      }
+    } catch (e) {
+      setError(e?.message || "Could not save the step change.");
+    } finally {
+      setBusy(false);
+    }
+  }, [segments, baseFor, manuals, decisions, applyReview]);
+
+  const onToggleStep = useCallback((key) => {
+    if (busy) return;
+    const next = new Set(hiddenSteps);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    setHiddenSteps(next);
+    resaveForSteps(next);
+  }, [busy, hiddenSteps, resaveForSteps]);
 
   const onExportText = useCallback(async () => {
     try {
@@ -909,10 +972,10 @@ export default function ReviewScreen() {
                 type="button"
                 className={`step-chip step-${st.key}`}
                 aria-pressed={on}
-                disabled={count === 0}
+                disabled={count === 0 || busy}
                 title={count === 0 ? `${st.label}: nothing in this document`
                   : on ? `Don't apply ${st.label} changes (keep the original text)` : `Apply ${st.label} changes`}
-                onClick={() => toggleStep(st.key)}
+                onClick={() => onToggleStep(st.key)}
               >
                 <span className="step-dot" aria-hidden="true" />
                 <span>{st.label}</span>
@@ -944,12 +1007,14 @@ export default function ReviewScreen() {
               if (choice) local[ch.origStart] = choice;
             }
             const segManuals = manuals[seg.id] || [];
+            // An off step is not applied: its changes show the original text with
+            // no highlight, even if decided. A hand edit there is the reviewer's
+            // own text, so it still shows.
             const applied = segChanges.filter((ch) => !hiddenSteps.has(stepOf(ch))
-              || local[ch.origStart] || segManuals.some((m) => m.origStart === ch.origStart));
+              || segManuals.some((m) => m.origStart === ch.origStart));
             const pieces = decorateRuns(
               segmentPieces(base, applied, local, manuals[seg.id], hints)
-                // Off-step changes still here were already decided: they keep their
-                // highlight so a change is never applied out of sight.
+                // BoOrtho hints from an off step are not shown either.
                 .map((pc) => (pc.kind === "plain" && pc.hint && hiddenSteps.has(pc.hint.step)
                   ? { ...pc, hint: null } : pc)));
             return (

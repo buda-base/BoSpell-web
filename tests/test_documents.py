@@ -228,3 +228,30 @@ def test_duplicate_titles_are_per_user(client):
     theirs = _upload(client, "b.txt", "ཁ།", title="demo-book", headers=ADMIN).json()
     assert mine["title"] == "demo-book"
     assert theirs["title"] == "demo-book"
+
+
+def test_look_alike_titles_are_still_numbered(client):
+    """A title that only differs by an invisible character or spacing is the
+    same name to a person, so it is numbered too, and stored cleaned."""
+    titles = [_upload(client, "%d.txt" % n, "ཀ།", title=t).json()["title"]
+              for n, t in enumerate(["z", "z​", " z ", "﻿z", "z‍"])]
+    assert titles == ["z", "z (2)", "z (3)", "z (4)", "z (5)"]
+
+
+def test_an_existing_look_alike_title_counts_as_taken(client, session_factory):
+    """Titles saved before this rule (with a hidden character) still block the
+    plain name, so the next plain "z" does not look like a duplicate."""
+    from tispell.db.models import Document, User
+    _upload(client, "a.txt", "ཀ།", title="seed")          # creates the admin user
+    with session_factory() as s:
+        admin = s.query(User).filter_by(email="admin@example.com").one()
+        s.add(Document(title="z​", uploaded_by=admin.id, status="ready"))
+        s.commit()
+    assert _upload(client, "b.txt", "ཁ།", title="z").json()["title"] == "z (2)"
+
+
+def test_clean_title_keeps_tibetan_and_ordinary_text():
+    from tispell.ingest import clean_title
+    assert clean_title("བོད་ཡིག  དཔེ་ཆ") == "བོད་ཡིག དཔེ་ཆ"
+    assert clean_title("demo-book (2)") == "demo-book (2)"
+    assert clean_title("​") == ""
