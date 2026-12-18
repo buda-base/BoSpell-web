@@ -1114,11 +1114,12 @@ kbd {
   flex: 1; min-width: 0; overflow-y: auto; padding: 1.25rem 2rem 1.5rem; box-sizing: border-box;
   background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
 }
-/* Cap and centre the page content so wide screens read as intentional margins
-   rather than content stranded against a big empty right side. */
+/* Page content starts right next to the sidebar (no centring, which left a
+   wide empty gap on big screens) and uses the full width; the card grid
+   simply adds columns as the window grows. */
 .workspace > .section,
 .workspace > .banner,
-.workspace > .admin-lede { max-width: 1040px; margin-left: auto; margin-right: auto; width: 100%; }
+.workspace > .admin-lede { width: 100%; }
 .workspace .hero { margin-top: 0; }
 .workspace .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
 @media (max-width: 760px) {
