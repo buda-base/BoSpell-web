@@ -172,8 +172,27 @@ export async function releaseDocument(documentId) {
  * Each segment carries the model's suggestion plus `my_review` (the caller's
  * latest review of that segment, or null). Owner-only: 404 for others.
  */
-export async function getDocumentSegments(documentId) {
-  return requestJson(`/api/documents/${documentId}/segments`);
+export async function getDocumentSegments(documentId, scoredAfter) {
+  // With `scoredAfter` (the `cursor` of an earlier answer) only the sentences
+  // checked since then come back, so watching a book being checked never
+  // re-downloads the whole book.
+  const q = scoredAfter ? `?scored_after=${encodeURIComponent(scoredAfter)}` : "";
+  return requestJson(`/api/documents/${documentId}/segments${q}`);
+}
+
+/** Tell the checker which sentence the reader is at, so it checks there next. */
+export async function setReadingFocus(documentId, index) {
+  try {
+    await fetch(`${API_BASE}/api/documents/${documentId}/focus`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json",
+        ...(await authHeaders()) },
+      body: JSON.stringify({ index }),
+    });
+  } catch {
+    /* only a hint: checking carries on in order without it */
+  }
 }
 
 /**

@@ -1,10 +1,10 @@
 // Review is syllable by syllable. The model still runs per sentence on the
 // server; this screen only asks about the syllables it changed, and lets you
 // correct a syllable it left alone.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  getDocumentSegments, submitReview, clearReview,
+  getDocumentSegments, setReadingFocus, submitReview, clearReview,
   getRecombined, downloadText,
 } from "../api/client";
 import { downloadDocx } from "../api/docx";
@@ -118,7 +118,7 @@ function bodyOf(text) {
 // model; the rest are BoOrtho. Each has its own colour (see .step-* in the CSS).
 export const STEPS = [
   { key: "abbreviation", label: "Abbreviation" },
-  { key: "variants", label: "Variants" },
+  { key: "variants", label: "Standard spelling" },
   { key: "byt5", label: "byT5 model" },
   { key: "archaic", label: "Archaic" },
   { key: "particles", label: "Particles" },
@@ -231,6 +231,19 @@ export function mergeAdjacent(changes, original, suggestion) {
 // edits, tagged with the step that made them, back-to-back ones merged.
 export function reviewChanges(original, suggestion, norm) {
   return mergeAdjacent(attributeChanges(syllableChanges(original, suggestion), norm), original, suggestion);
+}
+
+// The changes of one segment, worked out once per segment version and text
+// rather than on every render: a book has thousands of segments, and the
+// screen re-renders on every hover. A segment object is replaced (never
+// edited) when its data changes, so it is a safe cache key.
+const changeCache = new WeakMap();
+export function changesOf(seg, base) {
+  const hit = changeCache.get(seg);
+  if (hit && hit.base === base) return hit.changes;
+  const changes = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+  changeCache.set(seg, { base, changes });
+  return changes;
 }
 
 // What the reviewer did with BoOrtho's one-click suggestions on a segment,
@@ -465,6 +478,108 @@ function popoverStyle(rect) {
   return { left, top: rect.bottom + 4 };
 }
 
+// One sentence of the book. Memoised: on a hover, a decision or a poll only
+// the sentences that changed are redrawn, not the whole book.
+const SegmentText = memo(function SegmentText({
+  seg, base, far, decisions, segManuals, hiddenSteps, activeKey, focusId, actions,
+}) {
+  const elRef = useRef(null);
+  const register = useCallback((el) => {
+    if (elRef.current && elRef.current !== el) actions.current.track(elRef.current, false);
+    elRef.current = el;
+    if (el) actions.current.track(el, true);
+  }, [actions]);
+  // Far from the screen: the same characters as plain text, so the page
+  // keeps its full length and layout but costs almost nothing.
+  if (far) {
+    return <span ref={register} className="seg" data-seg={seg.id}>{base}</span>;
+  }
+  const segChanges = changesOf(seg, base);
+  const hints = base === seg.original_text ? (seg.suggestions || []) : [];
+  const local = {};
+  for (const ch of segChanges) {
+    const choice = decisions[`${seg.id}:${ch.origStart}`];
+    if (choice) local[ch.origStart] = choice;
+  }
+  const mine = segManuals || [];
+  // An off step is not applied: its changes show the original text with
+  // no highlight, even if decided. A hand edit there is the reviewer's
+  // own text, so it still shows.
+  const applied = segChanges.filter((ch) => !hiddenSteps.has(stepOf(ch))
+    || mine.some((m) => m.origStart === ch.origStart));
+  const pieces = decorateRuns(
+    segmentPieces(base, applied, local, mine, hints)
+      // BoOrtho hints from an off step are not shown either.
+      .map((pc) => (pc.kind === "plain" && pc.hint && hiddenSteps.has(pc.hint.step)
+        ? { ...pc, hint: null } : pc)));
+  return (
+    <span ref={register} className="seg" data-seg={seg.id}>
+      {pieces.map((piece, n) => (
+        piece.kind === "plain" ? (
+          // A separator (tsheg/shad) between two flagged syllables is a
+          // highlighted bridge so the run reads as one block.
+          piece.bridge ? (
+            <span key={n} className={"syl-bridge " + piece.bridgeKind}>{piece.text}</span>
+          ) : piece.text.trim() ? (
+            <button
+              key={n}
+              type="button"
+              className={"syl" + (piece.hint ? ` syl-hint step-${piece.hint.step}` : "")
+                + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
+              title={piece.hint
+                ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to choose.`
+                : "Click to edit this syllable."}
+              onClick={(e) => actions.current.openEditor(
+                { segmentId: seg.id, origStart: piece.origStart, origEnd: piece.origEnd },
+                piece.text, e.currentTarget)}
+            >
+              {piece.text}
+            </button>
+          ) : (
+            <span key={n}>{piece.text}</span>
+          )
+        ) : (
+          <button
+            key={n}
+            type="button"
+            data-change-id={`${seg.id}:${piece.change.origStart}`}
+            title={piece.change.origin === "boortho"
+              ? `BoOrtho · ${normLabel(piece.change.norm)}` : undefined}
+            className={"syl syl-change " + piece.kind
+              + (piece.change.origin === "boortho" ? " via-boortho" : "")
+              + ` step-${stepOf(piece.change)}`
+              + (piece.hidden ? " hl-off" : "")
+              + (piece.runPos ? " run-" + piece.runPos : "")
+              + (activeKey === `${seg.id}:${piece.change.origStart}` ? " selected" : "")
+              + (focusId === `${seg.id}:${piece.change.origStart}` ? " focus" : "")}
+            onMouseEnter={() => actions.current.hoverOpen({
+              ...piece.change,
+              segmentId: seg.id,
+              id: `${seg.id}:${piece.change.origStart}`,
+            })}
+            onMouseLeave={() => actions.current.hoverLeave()}
+            onClick={() => actions.current.goTo({
+              ...piece.change,
+              segmentId: seg.id,
+              id: `${seg.id}:${piece.change.origStart}`,
+            }, { scroll: false })}
+          >
+            {piece.text}
+          </button>
+        )
+      ))}
+      {/* Line breaks that end this piece (the shown body leaves them
+          out). Nothing else is added between pieces: they join back
+          into the uploaded text exactly, so the page keeps the file's
+          own lines and paragraphs rather than one block per sentence. */}
+      {(base.match(/\n+$/) || [""])[0]}
+    </span>
+  );
+}, (a, b) => a.seg === b.seg && a.base === b.base && a.far === b.far
+  && a.decidedSig === b.decidedSig && a.segManuals === b.segManuals
+  && a.hiddenSteps === b.hiddenSteps && a.activeKey === b.activeKey
+  && a.focusId === b.focusId && a.actions === b.actions);
+
 export default function ReviewScreen() {
   const { collapsed } = useSidebar();
   const [params] = useSearchParams();
@@ -490,6 +605,15 @@ export default function ReviewScreen() {
   const [hiddenSteps, setHiddenSteps] = useState(() => new Set());
   const [missed, setMissed] = useState(null);
   const [missedText, setMissedText] = useState("");
+  // Where the last segments read stopped, so the next look asks only for newer.
+  const cursorRef = useRef(null);
+  // Segments near the screen. Only these are drawn with highlights and
+  // buttons; the rest of a book is drawn as plain text (same characters, same
+  // layout), so a thousand-page book scrolls without the page freezing.
+  const [near, setNear] = useState(null);  // null: draw everything (no observer)
+  const scrollRef = useRef(null);
+  const observerRef = useRef(null);
+  const nearRef = useRef(new Set());
 
   useEffect(() => {
     let alive = true;
@@ -497,12 +621,13 @@ export default function ReviewScreen() {
     getDocumentSegments(docId)
       .then((data) => {
         if (!alive) return;
+        cursorRef.current = data.cursor || null;
         setDoc(data.document);
         setSegments(data.segments);
         const initial = {};
         const loadedManuals = {};
         for (const seg of data.segments) {
-          const changes = reviewChanges(seg.original_text, seg.tispell_output, seg.norm_changes);
+          const changes = changesOf(seg, seg.original_text);
           // A review made against an older model run says nothing about this
           // suggestion, so it must not hide the model's changes.
           const current = seg.my_review && seg.my_review.model_version === seg.model_version
@@ -551,21 +676,31 @@ export default function ReviewScreen() {
     let alive = true;
     const tick = async () => {
       try {
-        const data = await getDocumentSegments(docId);
+        // Only what was checked since the last look (a book is not re-read).
+        const data = await getDocumentSegments(docId, cursorRef.current);
         if (!alive) return;
+        if (data.cursor) cursorRef.current = data.cursor;
         setDoc(data.document);
         setSegments((prev) => {
           if (!prev) return data.segments;
           const fresh = new Map(data.segments.map((s) => [s.id, s]));
-          return prev.map((s) => {
+          let changed = false;
+          const next = prev.map((s) => {
             const f = fresh.get(s.id);
-            if (f && s.model_version == null && f.model_version != null && !s.my_review) {
+            // New for this sentence: the model's result, or (earlier) the
+            // abbreviation + variants pre-pass. Never over a sentence the
+            // reader has already saved.
+            if (f && !s.my_review && s.model_version == null
+                && (f.model_version != null || f.tispell_output !== s.tispell_output)) {
               // Take the BoOrtho records too: without them every change is
               // shown as the model's until the page is reloaded.
-              return { ...s, tispell_output: f.tispell_output, confidence: f.confidence, model_version: f.model_version, norm_changes: f.norm_changes };
+              changed = true;
+              return { ...s, tispell_output: f.tispell_output, confidence: f.confidence, model_version: f.model_version, norm_changes: f.norm_changes, suggestions: f.suggestions };
             }
             return s;
           });
+          // Nothing new: keep the same list so the page does not redraw.
+          return changed ? next : prev;
         });
       } catch {
         // Transient failure — keep polling; the next tick may succeed.
@@ -581,7 +716,7 @@ export default function ReviewScreen() {
     const rows = [];
     for (const seg of segments || []) {
       const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-      for (const ch of reviewChanges(base, seg.tispell_output, seg.norm_changes)) {
+      for (const ch of changesOf(seg, base)) {
         rows.push({ ...ch, segmentId: seg.id, id: `${seg.id}:${ch.origStart}` });
       }
     }
@@ -633,8 +768,83 @@ export default function ReviewScreen() {
     return decisions[ch.id] === "keep" ? ch.original : ch.suggestion;
   }, [manuals, decisions]);
 
-  const goTo = useCallback((ch, { scroll = true, hover = false } = {}) => {
+  // Stable handle to the latest handlers, so passing them to each sentence
+  // does not make every sentence redraw.
+  const actionsRef = useRef({});
+  // Watch which sentences are near the screen (a screenful or two above and
+  // below), so only those get highlights and buttons. Each sentence registers
+  // itself as it appears (``track``), so this works whenever the page is drawn.
+  const tracked = useRef(new Set());
+  const nearFlush = useRef(0);
+  const getObserver = useCallback(() => {
+    if (observerRef.current || typeof IntersectionObserver === "undefined"
+        || !scrollRef.current) return observerRef.current;
+    observerRef.current = new IntersectionObserver((entries) => {
+      let changed = false;
+      for (const e of entries) {
+        const id = Number(e.target.dataset.seg);
+        if (e.isIntersecting && !nearRef.current.has(id)) {
+          nearRef.current.add(id); changed = true;
+        } else if (!e.isIntersecting && nearRef.current.has(id)) {
+          nearRef.current.delete(id); changed = true;
+        }
+      }
+      if (changed && !nearFlush.current) {
+        nearFlush.current = requestAnimationFrame(() => {
+          nearFlush.current = 0;
+          setNear(new Set(nearRef.current));
+        });
+      }
+    }, { root: scrollRef.current, rootMargin: "1500px 0px" });
+    for (const el of tracked.current) observerRef.current.observe(el);
+    return observerRef.current;
+  }, []);
+  const track = useCallback((el, on) => {
+    if (on) tracked.current.add(el); else tracked.current.delete(el);
+    const ob = getObserver();
+    if (ob) { if (on) ob.observe(el); else ob.unobserve(el); }
+  }, [getObserver]);
+  const setScrollRoot = useCallback((el) => {
+    if (observerRef.current) { observerRef.current.disconnect(); observerRef.current = null; }
+    scrollRef.current = el;
+    if (el) getObserver();
+  }, [getObserver]);
+  useEffect(() => () => { if (observerRef.current) observerRef.current.disconnect(); }, []);
+
+  // While a book is being checked, tell the checker where the reader is, so
+  // the sentences on screen are checked next.
+  const lastFocus = useRef(null);
+  useEffect(() => {
+    if (!near || !segments || !doc) return undefined;
+    if (doc.status !== "new" && doc.status !== "processing") return undefined;
+    const t = setTimeout(() => {
+      let first = null;
+      for (const seg of segments) {
+        if (near.has(seg.id) && (first == null || seg.index < first)) first = seg.index;
+      }
+      if (first != null && first !== lastFocus.current) {
+        lastFocus.current = first;
+        setReadingFocus(docId, first);
+      }
+    }, 800);
+    return () => clearTimeout(t);
+  }, [near, segments, doc, docId]);
+
+  const goTo = useCallback((ch, { scroll = true, hover = false, retried = false } = {}) => {
     const el = document.querySelector(`[data-change-id="${ch.id}"]`);
+    if (!el && !retried) {
+      // Far away in a book its sentence is plain text: bring it on screen so it
+      // is drawn with its highlights, then open the change.
+      const segEl = document.querySelector(`[data-seg="${ch.segmentId}"]`);
+      if (segEl) {
+        nearRef.current.add(ch.segmentId);
+        setNear((cur) => (cur == null ? cur : new Set(nearRef.current)));
+        if (segEl.scrollIntoView) segEl.scrollIntoView({ block: "center" });
+        requestAnimationFrame(() => requestAnimationFrame(
+          () => goTo(ch, { scroll, hover, retried: true })));
+        return;
+      }
+    }
     setFocusId(ch.id);
     if (scroll && el && el.scrollIntoView) el.scrollIntoView({ block: "center" });
     openEditor(
@@ -660,6 +870,7 @@ export default function ReviewScreen() {
       setMissed((current) => (current && current.hover ? null : current));
     }, 250);
   }, []);
+  actionsRef.current = { openEditor, hoverOpen, hoverLeave, goTo, track };
 
   const keepOpen = useCallback(() => clearTimeout(closeTimer.current), []);
 
@@ -677,7 +888,7 @@ export default function ReviewScreen() {
     const seg = segmentById(change.segmentId);
     if (!seg || busy) return;
     const base = baseFor(seg);
-    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+    const segChanges = changesOf(seg, base);
     const wasOpen = !decisions[change.id] && !(missed && missed.hover);
     const next = { ...decisions, [change.id]: choice };
     const nextManuals = (manuals[seg.id] || []).filter((m) => m.origStart !== change.origStart);
@@ -727,7 +938,7 @@ export default function ReviewScreen() {
     const seg = segmentById(missed.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+    const segChanges = changesOf(seg, base);
     const change = segChanges.find((ch) => ch.origStart === rs && ch.origEnd === re);
     const changeKey = `${seg.id}:${rs}`;
     const nextDecisions = { ...decisions };
@@ -814,7 +1025,7 @@ export default function ReviewScreen() {
     const seg = segmentById(last.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+    const segChanges = changesOf(seg, base);
     const local = {};
     for (const ch of segChanges) {
       const choice = last.decisions[`${seg.id}:${ch.origStart}`];
@@ -861,7 +1072,7 @@ export default function ReviewScreen() {
     for (const seg of segments || []) {
       if (!seg.my_review) continue;
       const base = baseFor(seg);
-      const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
+      const segChanges = changesOf(seg, base);
       const segManuals = manuals[seg.id] || [];
       const local = {};
       for (const ch of segChanges) {
@@ -1012,7 +1223,7 @@ export default function ReviewScreen() {
           })}
         </div>
       )}
-      <div className="review-scroll">
+      <div className="review-scroll" ref={setScrollRoot}>
         {showOverlay && (
           <div className="prep-float" role="status" aria-live="polite">
             <span className="prep-spinner" aria-hidden="true" />
@@ -1024,90 +1235,34 @@ export default function ReviewScreen() {
         <p className="book-text tib">
           {/* The syllable whose popover is open right now — highlighted so the
               selection and its editor read as one interaction. */}
-          {(() => { const activeKey = missed ? `${missed.segmentId}:${missed.origStart}` : null; return segments.map((seg) => {
-            const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-            const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
-            const hints = base === seg.original_text ? (seg.suggestions || []) : [];
-            const local = {};
-            for (const ch of segChanges) {
-              const choice = decisions[`${seg.id}:${ch.origStart}`];
-              if (choice) local[ch.origStart] = choice;
+          {(() => {
+            const activeKey = missed ? `${missed.segmentId}:${missed.origStart}` : null;
+            // Each sentence's own decisions as a short key, so a sentence is
+            // only redrawn when something about IT changed.
+            const decidedSig = {};
+            for (const k of Object.keys(decisions)) {
+              const sid = k.slice(0, k.indexOf(":"));
+              decidedSig[sid] = (decidedSig[sid] || "") + k + "=" + decisions[k] + ";";
             }
-            const segManuals = manuals[seg.id] || [];
-            // An off step is not applied: its changes show the original text with
-            // no highlight, even if decided. A hand edit there is the reviewer's
-            // own text, so it still shows.
-            const applied = segChanges.filter((ch) => !hiddenSteps.has(stepOf(ch))
-              || segManuals.some((m) => m.origStart === ch.origStart));
-            const pieces = decorateRuns(
-              segmentPieces(base, applied, local, manuals[seg.id], hints)
-                // BoOrtho hints from an off step are not shown either.
-                .map((pc) => (pc.kind === "plain" && pc.hint && hiddenSteps.has(pc.hint.step)
-                  ? { ...pc, hint: null } : pc)));
-            return (
-              <span key={seg.id} className="seg">
-                {pieces.map((piece, n) => (
-                  piece.kind === "plain" ? (
-                    // A separator (tsheg/shad) between two flagged syllables is a
-                    // highlighted bridge so the run reads as one block.
-                    piece.bridge ? (
-                      <span key={n} className={"syl-bridge " + piece.bridgeKind}>{piece.text}</span>
-                    ) : piece.text.trim() ? (
-                      <button
-                        key={n}
-                        type="button"
-                        className={"syl" + (piece.hint ? ` syl-hint step-${piece.hint.step}` : "")
-                          + (activeKey === `${seg.id}:${piece.origStart}` ? " selected" : "")}
-                        title={piece.hint
-                          ? `BoOrtho suggests ${piece.hint.source} → ${piece.hint.target} (${normLabel(piece.hint)}). Not applied — click to choose.`
-                          : "Click to edit this syllable."}
-                        onClick={(e) => openEditor(
-                          { segmentId: seg.id, origStart: piece.origStart, origEnd: piece.origEnd },
-                          piece.text, e.currentTarget)}
-                      >
-                        {piece.text}
-                      </button>
-                    ) : (
-                      <span key={n}>{piece.text}</span>
-                    )
-                  ) : (
-                    <button
-                      key={n}
-                      type="button"
-                      data-change-id={`${seg.id}:${piece.change.origStart}`}
-                      title={piece.change.origin === "boortho"
-                        ? `BoOrtho · ${normLabel(piece.change.norm)}` : undefined}
-                      className={"syl syl-change " + piece.kind
-                        + (piece.change.origin === "boortho" ? " via-boortho" : "")
-                        + ` step-${stepOf(piece.change)}`
-                        + (piece.hidden ? " hl-off" : "")
-                        + (piece.runPos ? " run-" + piece.runPos : "")
-                        + (activeKey === `${seg.id}:${piece.change.origStart}` ? " selected" : "")
-                        + (focusId === `${seg.id}:${piece.change.origStart}` ? " focus" : "")}
-                      onMouseEnter={() => hoverOpen({
-                        ...piece.change,
-                        segmentId: seg.id,
-                        id: `${seg.id}:${piece.change.origStart}`,
-                      })}
-                      onMouseLeave={hoverLeave}
-                      onClick={() => goTo({
-                        ...piece.change,
-                        segmentId: seg.id,
-                        id: `${seg.id}:${piece.change.origStart}`,
-                      }, { scroll: false })}
-                    >
-                      {piece.text}
-                    </button>
-                  )
-                ))}
-                {/* Line breaks that end this piece (the shown body leaves them
-                    out). Nothing else is added between pieces: they join back
-                    into the uploaded text exactly, so the page keeps the file's
-                    own lines and paragraphs rather than one block per sentence. */}
-                {(base.match(/\n+$/) || [""])[0]}
-              </span>
-            );
-          }); })()}
+            const segOf = (key) => (key ? Number(key.slice(0, key.indexOf(":"))) : null);
+            const activeSeg = segOf(activeKey);
+            const focusSeg = segOf(focusId);
+            return segments.map((seg) => (
+              <SegmentText
+                key={seg.id}
+                seg={seg}
+                base={sources[seg.id] != null ? sources[seg.id] : seg.original_text}
+                far={near != null && !near.has(seg.id)}
+                decisions={decisions}
+                decidedSig={decidedSig[seg.id] || ""}
+                segManuals={manuals[seg.id]}
+                hiddenSteps={hiddenSteps}
+                activeKey={activeSeg === seg.id ? activeKey : null}
+                focusId={focusSeg === seg.id ? focusId : null}
+                actions={actionsRef}
+              />
+            ));
+          })()}
         </p>
       </div>
         </div>

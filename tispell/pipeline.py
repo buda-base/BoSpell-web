@@ -96,13 +96,31 @@ class PipelineCorrector:
     def max_parallel(self) -> int:
         """How many segments may be corrected at once.
 
-        Only the hosted model is known to be safe to call from several threads.
-        The BoOrtho steps (botok tokenizer, lexicon matcher) have not been
-        checked for that, so with BoOrtho on everything runs one at a time.
+        The hosted model is safe to call from several threads. BoOrtho (botok
+        tokenizer, lexicon matcher) has not been checked for that, so its steps
+        take a lock and run one at a time (see ``boortho_steps.run_step``) while
+        the slow part, the model calls, still overlap.
         """
-        if boortho_steps.enabled():
-            return 1
         return max(1, int(getattr(self.byt5, "max_parallel", 1) or 1))
+
+    @property
+    def pre_steps(self) -> List[str]:
+        """The steps before the model. They do not depend on the model, so they
+        can run over a whole book up front (``pre``)."""
+        if BYT5_STEP not in self.steps:
+            return []
+        return self.steps[:self.steps.index(BYT5_STEP)]
+
+    def pre(self, text: str) -> Optional[Correction]:
+        """Run only the steps before the model (abbreviation, variants).
+
+        The result is marked ``partial``; :meth:`correct` given it as ``prior``
+        carries on from there without redoing these steps. ``None`` when there
+        is nothing to run before the model.
+        """
+        if not self.pre_steps:
+            return None
+        return self._run(text, self.pre_steps, prior=None, partial=True)
 
     @property
     def model_version(self) -> str:
@@ -113,7 +131,13 @@ class PipelineCorrector:
             tag += "+boortho" + (boortho_steps.version() or "")
         return ("%s|%s" % (tag, inner))[:100]
 
-    def correct(self, text: str) -> Correction:
+    def correct(self, text: str, prior: Optional[dict] = None) -> Correction:
+        """Run every step. With ``prior`` (the ``stage_outputs`` of :meth:`pre`
+        for this same text) the steps it already ran are reused, not redone."""
+        return self._run(text, self.steps, prior=prior, partial=False)
+
+    def _run(self, text: str, steps: List[str], prior: Optional[dict],
+             partial: bool) -> Correction:
         newline = text.endswith("\n")
         body = text[:-1] if newline else text
 
@@ -121,7 +145,13 @@ class PipelineCorrector:
         byt5_input: Optional[str] = None
         confidence = None
         stages: List[Dict] = []
-        for step in self.steps:
+        done = [st.get("step") for st in (prior or {}).get("stages", [])]
+        if (prior and prior.get("partial") and done
+                and done == steps[:len(done)]):
+            stages = [dict(st) for st in prior["stages"]]
+            current = stages[-1]["output"]
+            steps = steps[len(done):]
+        for step in steps:
             before = current
             extra: Dict = {}
             if step == BYT5_STEP:
@@ -150,17 +180,21 @@ class PipelineCorrector:
 
         if newline and not current.endswith("\n"):
             current += "\n"
+        stage_outputs = {
+            # The exact text byT5 saw (None when byt5 is not in the pipeline).
+            # Training data must pair THIS with the human's final text.
+            "byt5_input": byt5_input,
+            "stages": stages,
+            "boortho_version": (boortho_steps.version()
+                                if boortho_steps.enabled() else None),
+        }
+        if partial:
+            # Only the steps before the model have run; the model has not.
+            stage_outputs["partial"] = True
         return {
             "corrected_text": current,
             "confidence": confidence,
-            # The exact text byT5 saw (None when byt5 is not in the pipeline).
-            # Training data must pair THIS with the human's final text.
-            "stage_outputs": {
-                "byt5_input": byt5_input,
-                "stages": stages,
-                "boortho_version": (boortho_steps.version()
-                                    if boortho_steps.enabled() else None),
-            },
+            "stage_outputs": stage_outputs,
         }
 
 

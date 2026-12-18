@@ -490,7 +490,7 @@ describe("ReviewScreen with BoOrtho changes", () => {
     expect(container.querySelector(".syl-hint")).toBeNull();
     const chip = (label) => screen.getByRole("button", { name: new RegExp(label) });
     expect(chip("byT5 model")).toBeEnabled();
-    for (const label of ["Abbreviation", "Variants", "Archaic", "Particles"]) {
+    for (const label of ["Abbreviation", "Standard spelling", "Archaic", "Particles"]) {
       expect(chip(label)).toBeDisabled();
     }
   });
@@ -528,7 +528,7 @@ describe("step filter (an off step is not applied)", () => {
     expect(STEPS.map((st) => st.key)).toEqual(["abbreviation", "variants", "byt5", "archaic", "particles"]);
     expect(chip("Archaic")).toHaveAttribute("aria-pressed", "true");
     expect(chip("Archaic").textContent).toContain("1");
-    expect(chip("Variants").textContent).toContain("1");      // the suggestion counts
+    expect(chip("Standard spelling").textContent).toContain("1");      // the suggestion counts
     expect(chip("byT5 model").textContent).toContain("1");
     expect(chip("Abbreviation")).toBeDisabled();
   });
@@ -555,9 +555,9 @@ describe("step filter (an off step is not applied)", () => {
     const { container } = renderScreen();
     await screen.findByText("Test doc");
     expect(container.querySelector(".syl-hint")).toBeTruthy();
-    fireEvent.click(chip("Variants"));
+    fireEvent.click(chip("Standard spelling"));
     expect(container.querySelector(".syl-hint")).toBeNull();
-    fireEvent.click(chip("Variants"));
+    fireEvent.click(chip("Standard spelling"));
     expect(container.querySelector(".syl-hint")).toBeTruthy();
   });
 
@@ -832,6 +832,38 @@ describe("header while the spell check is running or failed", () => {
     await waitFor(() => expect(container.querySelector(".syl-change.step-abbreviation")).not.toBeNull(),
       { timeout: 5000 });
     expect(container.querySelector(".syl-change.step-byt5")).toBeNull();
+  }, 10000);
+
+  it("while checking, asks only for sentences checked since its last look", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "processing" },
+      cursor: "2026-12-18T10:00:00",
+      segments: [unscored(1)],
+    };
+    renderScreen();
+    await screen.findByText("Test doc");
+    await waitFor(() => expect(getDocumentSegments).toHaveBeenCalledWith("1", "2026-12-18T10:00:00"),
+      { timeout: 5000 });
+  }, 10000);
+
+  it("shows the abbreviation + variants pre-pass before the model reaches a sentence", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "processing" },
+      segments: [{ ...unscored(1), original_text: "ཀེུན་ཡིན།" }],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "processing" },
+      segments: [seg({
+        id: 1, index: 1, original_text: "ཀེུན་ཡིན།", tispell_output: "ཀུན་མཁྱེན་ཡིན།",
+        model_version: null,
+        norm_changes: [{ step: "abbreviation", replacement_type: "abbreviation", status: "applied",
+          source: "ཀེུན", target: "ཀུན་མཁྱེན", start: 0, end: 4, entry: 1 }],
+      })],
+    };
+    await waitFor(() => expect(container.querySelector(".syl-change.step-abbreviation")).not.toBeNull(),
+      { timeout: 5000 });
   }, 10000);
 
   it("says the check failed instead of 'No spelling issues found'", async () => {

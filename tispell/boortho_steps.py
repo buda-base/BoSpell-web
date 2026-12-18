@@ -46,6 +46,7 @@ def enabled() -> bool:
 
 
 _lock = threading.Lock()
+_run_lock = threading.Lock()
 _segmenter = None
 
 
@@ -131,10 +132,13 @@ def run_step(step: str, text: str) -> Tuple[str, List[dict]]:
     lead = len(text) - len(text.lstrip())
     prefix, suffix = text[:lead], text[lead + len(core):]
     try:
-        if step == "particles":
-            result = fn(core, segmenter=seg, protect=PARTICLE_PROTECT)
-        else:
-            result = fn(core, segmenter=seg)
+        # One BoOrtho call at a time: it has not been checked for thread
+        # safety, while the model calls around it may run in parallel.
+        with _run_lock:
+            if step == "particles":
+                result = fn(core, segmenter=seg, protect=PARTICLE_PROTECT)
+            else:
+                result = fn(core, segmenter=seg)
     except bo.SegmenterUnavailableError as exc:
         raise BoOrthoError("BoOrtho step %r failed, tokenizer unavailable: %s"
                            % (step, exc)) from exc

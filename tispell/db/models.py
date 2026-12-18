@@ -125,6 +125,9 @@ class Segment(Base):
     #   {"byt5_input": <text byT5 saw>, "stages": [{"step", "output", "changed"}]}
     # NULL for segments scored before the pipeline existed (or with the bare model).
     stage_outputs: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # When the model result was stored. Lets the review screen ask only for
+    # what changed since its last look instead of re-reading a whole book.
+    scored_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     document: Mapped[Document] = relationship("Document", back_populates="segments")
     reviews: Mapped[List["Review"]] = relationship(
