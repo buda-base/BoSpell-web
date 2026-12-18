@@ -155,6 +155,39 @@ export function attributeChanges(changes, norm) {
   });
 }
 
+// Back-to-back changes from the same step are one error to the reviewer: one
+// highlight, one popup, one decision. "Back to back" means one syllable ends
+// exactly where the next begins (no shad between, since a shad ends a clause).
+// Changes from different steps stay apart so the step filter can still turn
+// each step on or off. A merged change keeps its `parts` (the syllable-level
+// changes it is made of) so a saved review can be matched back to it.
+export function mergeAdjacent(changes, original, suggestion) {
+  const a = bodyOf(original);
+  const b = bodyOf(suggestion == null ? original : suggestion);
+  const out = [];
+  for (const ch of [...changes].sort((x, y) => x.origStart - y.origStart)) {
+    const prev = out[out.length - 1];
+    const backToBack = prev && ch.origStart === prev.origEnd && ch.sugStart === prev.sugEnd
+      && !/[།༔]\s*$/.test(prev.original) && stepOf(prev) === stepOf(ch);
+    if (!backToBack) {
+      out.push({ ...ch, parts: [ch] });
+      continue;
+    }
+    prev.origEnd = ch.origEnd;
+    prev.sugEnd = ch.sugEnd;
+    prev.original = a.slice(prev.origStart, prev.origEnd);
+    prev.suggestion = b.slice(prev.sugStart, prev.sugEnd);
+    prev.parts = [...prev.parts, ch];
+  }
+  return out;
+}
+
+// The changes the review screen works with for one segment: syllable-level
+// edits, tagged with the step that made them, back-to-back ones merged.
+export function reviewChanges(original, suggestion, norm) {
+  return mergeAdjacent(attributeChanges(syllableChanges(original, suggestion), norm), original, suggestion);
+}
+
 // What the reviewer did with BoOrtho's one-click suggestions on a segment,
 // worked out from the hand edits they now have: a suggestion is "accepted" when
 // an edit on its word(s) is exactly its replacement, "typed_other" when they
@@ -432,7 +465,7 @@ export default function ReviewScreen() {
         const initial = {};
         const loadedManuals = {};
         for (const seg of data.segments) {
-          const changes = syllableChanges(seg.original_text, seg.tispell_output);
+          const changes = reviewChanges(seg.original_text, seg.tispell_output, seg.norm_changes);
           // A review made against an older model run says nothing about this
           // suggestion, so it must not hide the model's changes.
           const current = seg.my_review && seg.my_review.model_version === seg.model_version
@@ -444,16 +477,19 @@ export default function ReviewScreen() {
           const hand = [];
           for (const ch of changes) {
             const key = `${seg.id}:${ch.origStart}`;
-            const theirs = mine.find((u) => sameSpan(u, ch));
-            if (!theirs) initial[key] = "keep";
-            else if (theirs.suggestion === ch.suggestion) initial[key] = "accept";
+            // A merged change is accepted only if every part of it was; kept if
+            // none was; otherwise the saved text there is a hand edit.
+            const theirs = ch.parts.map((p) => mine.find((u) => sameSpan(u, p)));
+            if (theirs.every((u) => !u)) initial[key] = "keep";
+            else if (theirs.every((u, n) => u && u.suggestion === ch.parts[n].suggestion)) initial[key] = "accept";
             else {
               initial[key] = "edit";
-              hand.push({ origStart: ch.origStart, origEnd: ch.origEnd, text: theirs.suggestion });
+              const text = ch.parts.map((p, n) => (theirs[n] ? theirs[n].suggestion : p.original)).join("");
+              hand.push({ origStart: ch.origStart, origEnd: ch.origEnd, text });
             }
           }
           for (const u of mine) {
-            if (!changes.some((ch) => sameSpan(u, ch))) {
+            if (!changes.some((ch) => ch.parts.some((p) => sameSpan(u, p)))) {
               hand.push({ origStart: u.origStart, origEnd: u.origEnd, text: u.suggestion });
             }
           }
@@ -506,7 +542,7 @@ export default function ReviewScreen() {
     const rows = [];
     for (const seg of segments || []) {
       const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-      for (const ch of attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes)) {
+      for (const ch of reviewChanges(base, seg.tispell_output, seg.norm_changes)) {
         rows.push({ ...ch, segmentId: seg.id, id: `${seg.id}:${ch.origStart}` });
       }
     }
@@ -602,7 +638,7 @@ export default function ReviewScreen() {
     const seg = segmentById(change.segmentId);
     if (!seg || busy) return;
     const base = baseFor(seg);
-    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
+    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
     const wasOpen = !decisions[change.id] && !(missed && missed.hover);
     const next = { ...decisions, [change.id]: choice };
     const nextManuals = (manuals[seg.id] || []).filter((m) => m.origStart !== change.origStart);
@@ -651,7 +687,7 @@ export default function ReviewScreen() {
     const seg = segmentById(missed.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
+    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
     const change = segChanges.find((ch) => ch.origStart === rs && ch.origEnd === re);
     const changeKey = `${seg.id}:${rs}`;
     const nextDecisions = { ...decisions };
@@ -737,7 +773,7 @@ export default function ReviewScreen() {
     const seg = segmentById(last.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
+    const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
     const local = {};
     for (const ch of segChanges) {
       const choice = last.decisions[`${seg.id}:${ch.origStart}`];
@@ -817,6 +853,19 @@ export default function ReviewScreen() {
   // keep streaming in behind the reader.
   const revealAt = Math.min(20, segments.length);
   const showOverlay = preparing && scoredCount < revealAt;
+  const failed = !!doc && doc.status === "failed";
+  // Never say "no issues" before the check has finished (or when it failed).
+  const checking = `Checking spelling… ${scoredCount} of ${segments.length} sentences`;
+  const progressText = failed ? "Spell check failed"
+    : changes.length === 0 ? (preparing ? checking : "No spelling issues found")
+    : `${activeChanges.length - openChanges.length} of ${activeChanges.length} decided`
+      + (preparing ? ` · checking ${scoredCount} of ${segments.length}` : "");
+  const hintText = failed
+    ? "The spell check stopped with an error. Delete this document and upload it again."
+    : changes.length === 0
+      ? (preparing ? "Still checking. Suggestions appear here as they are ready."
+        : "No spelling issues found. Click any syllable to edit it.")
+      : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next.";
 
   return (
     <div className="shell">
@@ -825,11 +874,7 @@ export default function ReviewScreen() {
       <header className="review-top">
         {collapsed && <PanelToggle variant="header" />}
         <div className="review-doc-title">{doc?.title}</div>
-        <div className="review-progress">
-          {changes.length === 0
-            ? "No spelling issues found"
-            : `${activeChanges.length - openChanges.length} of ${activeChanges.length} decided`}
-        </div>
+        <div className="review-progress" role="status">{progressText}</div>
         {changes.length > 0 && (
           <div className="review-jump">
             <button className="btn ghost sm" onClick={() => jump(-1)} title="Previous change">↑ Prev</button>
@@ -852,11 +897,7 @@ export default function ReviewScreen() {
 
       {error && <div className="banner error" role="alert">{error}</div>}
 
-      <p className="tib muted review-hint">
-        {changes.length === 0
-          ? "No spelling issues found. Click any syllable to edit it."
-          : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next."}
-      </p>
+      <p className="tib muted review-hint">{hintText}</p>
       {STEPS.some((st) => stepCounts[st.key]) && (
         <div className="step-filter" role="group" aria-label="Apply changes from these steps">
           {STEPS.map((st) => {
@@ -895,8 +936,7 @@ export default function ReviewScreen() {
               selection and its editor read as one interaction. */}
           {(() => { const activeKey = missed ? `${missed.segmentId}:${missed.origStart}` : null; return segments.map((seg) => {
             const base = sources[seg.id] != null ? sources[seg.id] : seg.original_text;
-            const segChanges = attributeChanges(
-              syllableChanges(base, seg.tispell_output), seg.norm_changes);
+            const segChanges = reviewChanges(base, seg.tispell_output, seg.norm_changes);
             const hints = base === seg.original_text ? (seg.suggestions || []) : [];
             const local = {};
             for (const ch of segChanges) {

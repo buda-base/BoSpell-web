@@ -36,10 +36,11 @@ from . import boortho_steps
 from .corrector import Corrector
 from .pipeline import default_pipeline_corrector, norm_changes
 from .suggestions import resolve_suggestions
-from .db.engine import health_check, make_sessionmaker
+from .db.engine import health_check, make_sessionmaker, session_scope
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
-from .precompute import run_precompute, scored_segment_count
+from .precompute import (resume_unfinished, run_precompute, scored_segment_count,
+                         unfinished_document_ids)
 from .reviews import (ReviewError, latest_review_for, review_as_dict,
                       submit_review)
 from .export import (export_rows, recombined_text, export_training_corpus,
@@ -216,6 +217,28 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                 except Exception:  # status/error is recorded on the model
                     pass
             threading.Thread(target=_go, name="model-warmup", daemon=True).start()
+
+    @app.on_event("startup")
+    def _resume_unfinished_scoring() -> None:
+        # Scoring runs inside this process, so a redeploy or restart mid-run
+        # leaves documents stuck in "new"/"processing" with the review screen
+        # waiting forever. Pick them up again. The lookup is one quick query; the
+        # scoring itself runs in a background thread so startup is not delayed.
+        if os.environ.get("TISPELL_RESUME_SCORING", "1").strip().lower() in ("0", "false", "no", "off"):
+            return
+        try:
+            with session_scope(_factory()) as session:
+                ids = unfinished_document_ids(session)
+        except Exception:  # no tables yet, DB unreachable: never block startup
+            logging.getLogger("tispell.precompute").exception(
+                "could not look for unfinished documents")
+            return
+        if not ids:
+            return
+        import threading
+        threading.Thread(
+            target=resume_unfinished, args=(_factory(), app.state.corrector, ids),
+            name="resume-scoring", daemon=True).start()
 
     # Auth0 (a Regular Web App, Authorization Code flow). Mounted ONLY when the
     # three AUTH0_* vars AND a session secret are set; otherwise the dev-login
