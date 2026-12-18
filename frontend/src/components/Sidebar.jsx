@@ -107,8 +107,8 @@ export default function Sidebar({ user = null, onLogout = null, footer = null })
           onClick={() => navigate("/")}
           onKeyDown={(e) => { if (e.key === "Enter") navigate("/"); }}
         >
-          <span className="brand-mark">T</span>
-          <span>TiSpell</span>
+          <img className="brand-logo" src="/bdrc-logo.svg" alt="" />
+          <span>BDRC BoSpell</span>
         </div>
         <PanelToggle />
       </div>
