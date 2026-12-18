@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewScreen, {
   syllableChanges, segmentPieces, decorateRuns, buildProvenance,
-  attributeChanges, normLabel, suggestionFeedback, stepOf, STEPS,
+  attributeChanges, normLabel, suggestionFeedback, stepOf, appliedChanges, STEPS,
 } from "../components/ReviewScreen";
 
 let segmentsData;
@@ -119,6 +119,18 @@ describe("buildProvenance (per-label decision history)", () => {
       "model_accepted", "model_overcorrected_kept",
     ]);
     expect(prov[0].model_suggestion).toBe(changes[0].suggestion);
+    expect(prov.map((p) => p.step)).toEqual(["byt5", "byt5"]);
+  });
+
+  it("records which pipeline step proposed each decided change", () => {
+    const rec = {
+      step: "particles", replacement_type: "particle", status: "applied",
+      source: "ཀ", target: "ཀྱ", start: 0, end: 2, entry: {},
+    };
+    const changes = attributeChanges(syllableChanges("ཀ་ཁ་", "ཀྱ་ཁྱ་"), [rec]);
+    const decisions = { [changes[0].origStart]: "accept", [changes[1].origStart]: "accept" };
+    const prov = buildProvenance("ཀ་ཁ་", changes, decisions, []);
+    expect(prov.map((p) => p.step)).toEqual(["particles", "byt5"]);
   });
 
   it("tags a human edit on a span the model never flagged", () => {
@@ -127,7 +139,7 @@ describe("buildProvenance (per-label decision history)", () => {
     const prov = buildProvenance("ཀ་ཁ་", [], {}, manuals);
     expect(prov).toEqual([{
       char_start: 2, char_end: 4, original: "ཁ་",
-      model_suggestion: null, final: "ཁྱ་", decision: "human_fixed_missed",
+      model_suggestion: null, final: "ཁྱ་", decision: "human_fixed_missed", step: null,
     }]);
   });
 
@@ -479,7 +491,7 @@ describe("ReviewScreen with BoOrtho changes", () => {
   });
 });
 
-describe("step filter (view-only)", () => {
+describe("step filter (an off step is not applied)", () => {
   const chip = (label) => screen.getByRole("button", { name: new RegExp(`^${label}`) });
   beforeEach(() => {
     segmentsData = {
@@ -516,21 +528,22 @@ describe("step filter (view-only)", () => {
     expect(chip("Abbreviation")).toBeDisabled();
   });
 
-  it("hides only that step's highlights, and shows them again", async () => {
+  it("turning a step off puts the original text back, and on again re-applies it", async () => {
     const { container } = renderScreen();
     await screen.findByText("Test doc");
     const archaic = () => container.querySelector(".syl-change.step-archaic");
     const model = () => container.querySelector(".syl-change.step-byt5");
-    expect(archaic().classList.contains("hl-off")).toBe(false);
+    const firstSeg = () => container.querySelector(".seg").textContent;
+    expect(archaic().textContent).toBe("ཚེ་");
 
     fireEvent.click(chip("Archaic"));
     expect(chip("Archaic")).toHaveAttribute("aria-pressed", "false");
-    expect(archaic().classList.contains("hl-off")).toBe(true);     // colour off
-    expect(archaic().textContent).toBe("ཚེ་");                       // text unchanged
-    expect(model().classList.contains("hl-off")).toBe(false);      // the others stay
+    expect(archaic()).toBeNull();                                  // no longer a change
+    expect(firstSeg()).toContain("ཙེ་");                            // original text is back
+    expect(model()).toBeTruthy();                                  // the others stay
 
     fireEvent.click(chip("Archaic"));
-    expect(archaic().classList.contains("hl-off")).toBe(false);
+    expect(archaic().textContent).toBe("ཚེ་");
   });
 
   it("hides a suggestion's underline with its step", async () => {
@@ -543,17 +556,29 @@ describe("step filter (view-only)", () => {
     expect(container.querySelector(".syl-hint")).toBeTruthy();
   });
 
-  it("never changes what is decided or saved", async () => {
+  it("an off step stays original when the segment is saved", async () => {
     const { container } = renderScreen();
     await screen.findByText("Test doc");
-    fireEvent.click(chip("byT5 model"));
     fireEvent.click(chip("Archaic"));
-    expect(screen.getByText("0 of 2 decided")).toBeInTheDocument();   // counts unchanged
-    fireEvent.mouseEnter(container.querySelector(".syl-change.step-archaic"));
-    const dialog = await screen.findByRole("dialog");                  // still reviewable
+    expect(screen.getByText("0 of 1 decided")).toBeInTheDocument();  // only byT5 in play
+    fireEvent.mouseEnter(container.querySelector(".syl-change.step-byt5"));
+    const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByText("Accept"));
     await waitFor(() => expect(submitReview).toHaveBeenCalled());
-    expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཚེ་ཡིང་ཀྱིས།");
+    // byT5's fix is in, archaic's is not.
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཙེ་ཡིད་ཀྱིས།");
+  });
+
+  it("keeps a decision made before the step was turned off", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    fireEvent.mouseEnter(container.querySelector(".syl-change.step-archaic"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByText("Accept"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    fireEvent.click(chip("Archaic"));
+    expect(container.querySelector(".syl-change.step-archaic").textContent).toBe("ཚེ་");
+    expect(screen.getByText("1 of 2 decided")).toBeInTheDocument();
   });
 
   it("a hidden change takes no part in a joined run", () => {
@@ -570,6 +595,16 @@ describe("step filter (view-only)", () => {
     expect(stepOf({ origin: "model" })).toBe("byt5");
     expect(stepOf({ origin: "boortho", norm: { step: "particles" } })).toBe("particles");
     expect(stepOf(undefined)).toBe("byt5");
+  });
+
+  it("an off step drops out unless its change was already decided", () => {
+    const model = { id: "1:0", origin: "model" };
+    const part = { id: "1:4", origin: "boortho", norm: { step: "particles" } };
+    const all = [model, part];
+    expect(appliedChanges(all, new Set(), {})).toBe(all);
+    expect(appliedChanges(all, new Set(["byt5"]), {})).toEqual([part]);
+    expect(appliedChanges(all, new Set(["byt5", "particles"]), {})).toEqual([]);
+    expect(appliedChanges(all, new Set(["byt5"]), { "1:0": "accept" })).toEqual(all);
   });
 });
 
