@@ -49,6 +49,8 @@ def download_weights() -> None:
     )
 
 
+CPU_CORES = 4  # the model runs with exactly this many threads (see TISPELL_ONNX_THREADS)
+
 # Same versions as the local environment the model was tested in.
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -66,7 +68,7 @@ image = (
         "fastapi>=0.110",
     )
     .run_function(download_weights, secrets=[modal.Secret.from_name("huggingface")])
-    .env({"TISPELL_ONNX_DIR": ONNX_DIR})
+    .env({"TISPELL_ONNX_DIR": ONNX_DIR, "TISPELL_ONNX_THREADS": str(CPU_CORES)})
     .add_local_python_source("tispell")       # the tispell/ package from this repo
 )
 
@@ -74,7 +76,7 @@ app = modal.App(APP_NAME, image=image)
 
 
 @app.cls(
-    cpu=4,                                    # 4 cores
+    cpu=CPU_CORES,                            # 4 cores
     memory=4096,                              # 4 GiB
     secrets=[modal.Secret.from_name("tispell-api")],
     scaledown_window=300,                     # stay warm 5 min after the last call

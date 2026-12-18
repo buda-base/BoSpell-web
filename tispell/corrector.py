@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Protocol, TypedDict, runtime_checkable
+import threading
+from typing import Optional, Protocol, TypedDict, runtime_checkable
 
 
 class _CorrectionBase(TypedDict):
@@ -73,6 +74,17 @@ class FakeCorrector:
 MODAL_URL_ENV = "TISPELL_MODAL_URL"
 MODAL_TOKEN_ENV = "TISPELL_MODAL_TOKEN"
 MODAL_MODEL_VERSION_ENV = "TISPELL_MODEL_VERSION"
+# How many sentences to send to Modal at once while scoring a document. Matches
+# max_containers in modal_app.py: more than that would only queue on Modal.
+MODAL_PARALLEL_ENV = "TISPELL_MODAL_PARALLEL"
+DEFAULT_MODAL_PARALLEL = 3
+
+
+def modal_parallel_from_env() -> int:
+    try:
+        return max(1, int(os.environ.get(MODAL_PARALLEL_ENV) or DEFAULT_MODAL_PARALLEL))
+    except ValueError:
+        return DEFAULT_MODAL_PARALLEL
 # The model modal_app.py serves: the small Wylie byT5 (ONNX int8).
 DEFAULT_MODAL_MODEL_VERSION = "bo-spell-checker-byt5s-wylie-v11-onnx-int8"
 
@@ -89,22 +101,39 @@ class ModalCorrector:
     The timeout is long on purpose: the first call after the container has been
     idle waits for the model to load (about half a minute). A failed call raises;
     it is never swallowed or guessed.
+
+    One HTTP client is kept open and reused, so each sentence does not pay for a
+    new TLS handshake (that alone was ~40% of the time per sentence). The client
+    is safe to share between threads, which is what lets ``precompute`` send
+    ``max_parallel`` sentences at once: Modal runs up to ``max_containers``
+    machines (see ``modal_app.py``), one sentence each.
     """
 
     def __init__(self, base_url: str, token: str = "",
                  model_version: str = DEFAULT_MODAL_MODEL_VERSION,
-                 timeout: float = 120.0) -> None:
+                 timeout: float = 120.0, max_parallel: Optional[int] = None,
+                 transport=None) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.model_version = model_version
         self.timeout = timeout
+        self.max_parallel = max_parallel if max_parallel is not None else modal_parallel_from_env()
+        self._transport = transport  # tests pass an httpx.MockTransport
+        self._client = None
+        self._client_lock = threading.Lock()
+
+    def _http(self):
+        if self._client is None:
+            with self._client_lock:
+                if self._client is None:
+                    import httpx
+                    kwargs = {"transport": self._transport} if self._transport else {}
+                    self._client = httpx.Client(timeout=self.timeout, **kwargs)
+        return self._client
 
     def correct(self, text: str) -> Correction:
-        import httpx
-
         headers = {"Authorization": "Bearer %s" % self.token} if self.token else {}
-        resp = httpx.post(self.base_url, json={"text": text},
-                          headers=headers, timeout=self.timeout)
+        resp = self._http().post(self.base_url, json={"text": text}, headers=headers)
         resp.raise_for_status()
         payload = resp.json()
         confidence = payload.get("confidence")

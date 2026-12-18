@@ -79,34 +79,30 @@ def test_a_model_failure_is_reported_not_hidden(client):
 def _via_client(service_app, token="s3cret"):
     """A ModalCorrector whose HTTP calls go to the in-process service."""
     tc = TestClient(service_app)
-    corrector = ModalCorrector("http://modal.test/", token=token)
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        r = tc.post("/", json=json, headers=headers)
-        return httpx.Response(r.status_code, json=r.json(), request=httpx.Request("POST", url))
+    def handler(request):
+        r = tc.post("/", content=request.content, headers=dict(request.headers))
+        return httpx.Response(r.status_code, json=r.json())
 
-    return corrector, fake_post
+    return ModalCorrector("http://modal.test/", token=token,
+                          transport=httpx.MockTransport(handler))
 
 
 def test_the_client_talks_to_the_service(monkeypatch, model):
-    corrector, fake_post = _via_client(create_service(model, "s3cret"))
-    monkeypatch.setattr(httpx, "post", fake_post)
+    corrector = _via_client(create_service(model, "s3cret"))
     out = corrector.correct("ཀ་ཀ།")
     assert out == {"corrected_text": "ག་ག།", "confidence": None}   # null confidence is fine
     assert corrector.timeout >= 60                                  # allows a cold start
 
 
 def test_the_client_raises_on_a_wrong_key_instead_of_guessing(monkeypatch, model):
-    corrector, fake_post = _via_client(create_service(model, "s3cret"), token="nope")
-    monkeypatch.setattr(httpx, "post", fake_post)
+    corrector = _via_client(create_service(model, "s3cret"), token="nope")
     with pytest.raises(httpx.HTTPStatusError):
         corrector.correct("ཀ")
     assert model.calls == []
 
 
 def test_the_client_keeps_a_numeric_confidence(monkeypatch):
-    def post(url, json=None, headers=None, timeout=None):
-        return httpx.Response(200, json={"corrected_text": "x", "confidence": 0.5},
-                              request=httpx.Request("POST", url))
-    monkeypatch.setattr(httpx, "post", post)
-    assert ModalCorrector("http://m.test").correct("x")["confidence"] == 0.5
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"corrected_text": "x", "confidence": 0.5}))
+    assert ModalCorrector("http://m.test", transport=transport).correct("x")["confidence"] == 0.5
