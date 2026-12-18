@@ -168,11 +168,36 @@ export function attributeChanges(changes, norm) {
   // either way round.
   const core = (t) => String(t || "").replace(/[་།༔\s]/g, "");
   const within = (a, b) => a !== "" && (a.includes(b) || b.includes(a));
-  return changes.map((ch) => {
+  const tagged = changes.map((ch) => {
     const rec = applied.find((n) => within(core(ch.original), core(n.source))
       && (!n.target || within(core(ch.suggestion), core(n.target))));
     return rec ? { ...ch, origin: "boortho", norm: rec } : { ...ch, origin: "model" };
   });
+  // An expansion that adds a syllable (ཀེུན -> ཀུན་མཁྱེན) can come out of the
+  // diff as two changes: ཀེུན -> ཀུན, then the added མཁྱེན glued onto the next
+  // syllable (ཀྱི -> མཁྱེན་ཀྱི), which no record matches and so looks like the
+  // model's. When the two touch and only together contain the record's target,
+  // they are one BoOrtho change.
+  const out = [];
+  for (const ch of [...tagged].sort((x, y) => x.origStart - y.origStart)) {
+    const prev = out[out.length - 1];
+    if (prev && prev.origin === "boortho" && ch.origin === "model"
+        && prev.origEnd === ch.origStart && prev.sugEnd === ch.sugStart
+        && prev.norm.target
+        && !core(prev.suggestion).includes(core(prev.norm.target))
+        && core(prev.suggestion + ch.suggestion).includes(core(prev.norm.target))) {
+      out[out.length - 1] = {
+        ...prev,
+        origEnd: ch.origEnd,
+        sugEnd: ch.sugEnd,
+        original: prev.original + ch.original,
+        suggestion: prev.suggestion + ch.suggestion,
+      };
+      continue;
+    }
+    out.push(ch);
+  }
+  return out;
 }
 
 // Back-to-back changes from the same step are one error to the reviewer: one
@@ -535,7 +560,9 @@ export default function ReviewScreen() {
           return prev.map((s) => {
             const f = fresh.get(s.id);
             if (f && s.model_version == null && f.model_version != null && !s.my_review) {
-              return { ...s, tispell_output: f.tispell_output, confidence: f.confidence, model_version: f.model_version };
+              // Take the BoOrtho records too: without them every change is
+              // shown as the model's until the page is reloaded.
+              return { ...s, tispell_output: f.tispell_output, confidence: f.confidence, model_version: f.model_version, norm_changes: f.norm_changes };
             }
             return s;
           });
@@ -1073,7 +1100,11 @@ export default function ReviewScreen() {
                     </button>
                   )
                 ))}
-                {"\n"}
+                {/* Line breaks that end this piece (the shown body leaves them
+                    out). Nothing else is added between pieces: they join back
+                    into the uploaded text exactly, so the page keeps the file's
+                    own lines and paragraphs rather than one block per sentence. */}
+                {(base.match(/\n+$/) || [""])[0]}
               </span>
             );
           }); })()}

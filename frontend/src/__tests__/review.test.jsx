@@ -767,6 +767,39 @@ describe("BoOrtho suggestions in the popup", () => {
 });
 
 
+describe("the page keeps the uploaded file's own layout", () => {
+  it("draws sentences back to back: same lines and blank lines as the file, no break per sentence", async () => {
+    const pieces = ["ཀ་ཁ། ", "ག་ང།", "\nཅ་ཆ།\n", "\nཇ་ཉ།"];
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: pieces.map((t, i) => seg({ id: i + 1, index: i, original_text: t, tispell_output: t })),
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelector(".book-text").textContent).toBe(pieces.join(""));
+  });
+});
+
+
+describe("an expansion that adds a syllable is one change", () => {
+  const rec = { step: "abbreviation", status: "applied", source: "ཀེུན", target: "ཀུན་མཁྱེན",
+    start: 10, end: 14, entry: 1, replacement_type: "abbreviation" };
+
+  it("ཀེུན -> ཀུན་མཁྱེན before a particle is one blue change, not blue + byT5", () => {
+    const changes = reviewChanges(
+      "བསྒོམས་པས་ཀེུན་ཀྱི་མཁྱེན་པ།", "བསྒོམས་པས་ཀུན་མཁྱེན་ཀྱི་མཁྱེན་པ།", [rec]);
+    expect(changes.map((c) => [stepOf(c), c.original, c.suggestion]))
+      .toEqual([["abbreviation", "ཀེུན་ཀྱི་", "ཀུན་མཁྱེན་ཀྱི་"]]);
+  });
+
+  it("a real model change right after an abbreviation stays the model's", () => {
+    const changes = reviewChanges("ཀེུན་བསྟན་བ།", "ཀུན་མཁྱེན་བསྟན་པ།",
+      [{ ...rec, start: 0, end: 4 }]);
+    expect(changes.map(stepOf)).toEqual(["abbreviation", "byt5"]);
+  });
+});
+
+
 describe("header while the spell check is running or failed", () => {
   const unscored = (id) => seg({ id, index: id, tispell_output: null, model_version: null });
 
@@ -780,6 +813,26 @@ describe("header while the spell check is running or failed", () => {
     expect(screen.getByText("Checking spelling… 0 of 2 sentences")).toBeInTheDocument();
     expect(screen.queryByText(/No spelling issues found/)).toBeNull();
   });
+
+  it("results that arrive mid-check keep their BoOrtho colours (no reload needed)", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "processing" },
+      segments: [{ ...unscored(1), original_text: "ཀེུན་ཡིན།" }],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({
+        id: 1, index: 1, original_text: "ཀེུན་ཡིན།", tispell_output: "ཀུན་མཁྱེན་ཡིན།",
+        norm_changes: [{ step: "abbreviation", replacement_type: "abbreviation", status: "applied",
+          source: "ཀེུན", target: "ཀུན་མཁྱེན", start: 0, end: 4, entry: 1 }],
+      })],
+    };
+    await waitFor(() => expect(container.querySelector(".syl-change.step-abbreviation")).not.toBeNull(),
+      { timeout: 5000 });
+    expect(container.querySelector(".syl-change.step-byt5")).toBeNull();
+  }, 10000);
 
   it("says the check failed instead of 'No spelling issues found'", async () => {
     segmentsData = {

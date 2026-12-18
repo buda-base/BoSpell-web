@@ -1,30 +1,46 @@
-// A blank, clean compose page (Grammarly "New doc" style): type or paste
-// Tibetan text and it reviews itself — no button. When you pause, the text is
-// sent through the same upload path as a file and you drop into the review
-// editor where the model's suggestions stream in. The shared left panel keeps
-// New document / Upload / home within reach, same as every other screen.
-import { useCallback, useEffect, useRef, useState } from "react";
+// A blank, clean compose page: type or paste Tibetan text, then check it.
+// Typing never starts a check by itself (a stray letter used to become a
+// document): the reader clicks "Check spelling" or presses Cmd/Ctrl+Enter.
+// Pasting a passage is the common case, so a paste that brings real Tibetan
+// text starts the check straight away. Either way the text goes through the
+// same upload path as a file and the reader lands in the review editor, where
+// the suggestions stream in. The shared left panel keeps New document /
+// Upload / home within reach, same as every other screen.
+import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { uploadDocument } from "../api/client";
 import Sidebar from "./Sidebar";
 
-const IDLE_MS = 1400;  // auto-review once the reader stops typing/pasting
+// Tibetan script block. A check only makes sense once there is some.
+const TIBETAN = /[ༀ-࿿]/;
+// A paste this long (in characters, Tibetan included) is a passage, not a
+// stray word, so it is checked without waiting for the button.
+export const PASTE_AUTO_MIN = 10;
+
+export function hasTibetan(text) {
+  return TIBETAN.test(String(text || ""));
+}
+
+// Should this paste start the check on its own?
+export function pasteStartsCheck(pasted) {
+  const s = String(pasted || "").trim();
+  return s.length >= PASTE_AUTO_MIN && hasTibetan(s);
+}
 
 export default function NewDocument() {
   const navigate = useNavigate();
   const [text, setText] = useState("");
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState(null);
-  const timerRef = useRef(null);
   const startedRef = useRef(false);
+  const autoRef = useRef(false);  // the next change is a paste that should check
 
   const startReview = useCallback(
     async (value) => {
       if (startedRef.current) return;
       const body = String(value || "").trim();
-      if (!body) return;
+      if (!body || !hasTibetan(body)) return;
       startedRef.current = true;
-      clearTimeout(timerRef.current);
       const title = body.split("\n")[0].slice(0, 60) || "Untitled";
       const file = new File([value], `${title}.txt`, { type: "text/plain" });
       setPreparing(true);
@@ -45,19 +61,33 @@ export default function NewDocument() {
     [navigate]
   );
 
+  const onPaste = useCallback((e) => {
+    autoRef.current = pasteStartsCheck(e.clipboardData?.getData("text"));
+  }, []);
+
   const onChange = useCallback(
     (e) => {
       const v = e.target.value;
       setText(v);
-      clearTimeout(timerRef.current);
-      if (v.trim() && !startedRef.current) {
-        timerRef.current = setTimeout(() => startReview(v), IDLE_MS);
+      if (autoRef.current) {
+        autoRef.current = false;
+        startReview(v);
       }
     },
     [startReview]
   );
 
-  useEffect(() => () => clearTimeout(timerRef.current), []);
+  const onKeyDown = useCallback(
+    (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        startReview(text);
+      }
+    },
+    [startReview, text]
+  );
+
+  const ready = hasTibetan(text) && !preparing;
 
   return (
     <div className="shell">
@@ -65,10 +95,28 @@ export default function NewDocument() {
       <main className="workspace compose-main">
         <header className="compose-top">
           <span className="compose-doc-title">New document</span>
-          {preparing && (
+          {preparing ? (
             <span className="compose-status">
               <span className="prep-spinner small" aria-hidden="true" /> Checking…
             </span>
+          ) : (
+            <>
+            {text.trim() && !hasTibetan(text) && (
+              // Say why the button is off, so it never looks broken.
+              <span className="compose-hint" role="status">
+                BoSpell checks Tibetan text. Add some Tibetan to check spelling.
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn primary sm compose-check"
+              disabled={!ready}
+              title={ready ? "Check spelling (Cmd/Ctrl+Enter)" : "Type or paste some Tibetan text first"}
+              onClick={() => startReview(text)}
+            >
+              Check spelling
+            </button>
+            </>
           )}
         </header>
 
@@ -77,9 +125,11 @@ export default function NewDocument() {
         <textarea
           className="tib compose-area"
           autoFocus
-          placeholder="Start typing or paste your Tibetan text here. It checks itself when you pause."
+          placeholder="Paste your Tibetan text here and it is checked straight away. Or type it, then click Check spelling (Cmd/Ctrl+Enter)."
           value={text}
           onChange={onChange}
+          onPaste={onPaste}
+          onKeyDown={onKeyDown}
           disabled={preparing}
         />
       </main>
