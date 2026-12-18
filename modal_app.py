@@ -51,7 +51,7 @@ def download_weights() -> None:
 
 # Same versions as the local environment the model was tested in.
 image = (
-    modal.Image.debian_slim(python_version="3.10")
+    modal.Image.debian_slim(python_version="3.11")
     .pip_install(
         "torch>=2.4,<3",                      # CPU build, much smaller than the CUDA wheel
         extra_index_url="https://download.pytorch.org/whl/cpu",
