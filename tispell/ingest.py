@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
@@ -228,16 +229,27 @@ def unique_title(session, uploaded_by, title: str) -> str:
     (2)" stays "demo-book (2)" for life. A freed-up name (base deleted) is
     reused by the next upload rather than left as a gap.
     """
-    base = (title or "document").strip() or "document"
-    existing = set(session.execute(
+    base = clean_title(title) or "document"
+    # Compare cleaned forms, so a title that only differs by an invisible
+    # character or extra spaces ("z" vs "z\u200b" vs "z ") counts as the same.
+    existing = {clean_title(t) for t in session.execute(
         select(Document.title).where(Document.uploaded_by == uploaded_by)
-    ).scalars().all())
+    ).scalars().all()}
     if base not in existing:
         return base
     n = 2
     while f"{base} ({n})" in existing:
         n += 1
     return f"{base} ({n})"
+
+
+def clean_title(title) -> str:
+    """A title as people read it: Unicode NFC, invisible format characters
+    (zero-width space/joiners, BOM, direction marks) removed, and runs of
+    whitespace collapsed to one space."""
+    text = unicodedata.normalize("NFC", str(title or ""))
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return " ".join(text.split())
 
 
 def ingest_document(session, title: str, filename: str, data: bytes,

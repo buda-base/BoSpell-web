@@ -5,30 +5,34 @@
 /* Off-white canvas with a deep maroon brand — warm, calm, and legible for long
    reading sessions. A warm dark variant keeps dark-OS users coherent. */
 :root {
-  --bg: #f7f3ee;
-  --surface: #fbf7f1;
-  --surface-2: #f1eae0;
-  --border: #e5dccf;
-  --text: #2a211c;
-  --text-muted: #6d6159;
-  --text-faint: #9c9089;
-  --brand: #15502f;
-  --brand-ink: #f3fbf6;
-  --brand-soft: #d8ebde;
+  /* BDRC house look, matching BDRC Pydurma (buda-base/pydurma-ui app.css):
+     white panels on a near-white page, grey borders, BDRC red as the accent. */
+  --bg: #fafaf8;
+  --surface: #ffffff;
+  --surface-2: #f4f4f1;
+  --border: #dcdcd6;
+  --text: #1d1f21;
+  --text-muted: #6b7075;
+  --text-faint: #9a9ea2;
+  --brand: #8a2a1b;
+  --brand-ink: #ffffff;
+  --brand-soft: #f6e8e5;
   --accent: #2f7d53;
   --accent-soft: #e3f0e8;
   --warn: #9a5a1a;
   --warn-soft: #f7ead6;
   --track: #ebe3d8;
-  --shadow: 0 1px 2px rgba(74, 44, 40, 0.05), 0 8px 24px rgba(74, 44, 40, 0.08);
-  --radius: 14px;
-  --radius-sm: 10px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --radius: 10px;
+  --radius-sm: 7px;
   --maxw: 1120px;
   /* WeBuddhist house type: Literata serif for display, Source Sans 3 for UI,
      Noto Serif Tibetan for བོད་ཡིག. */
-  --font-sans: "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-serif: "Literata", Georgia, "Times New Roman", serif;
-  --font-tibetan: "Noto Serif Tibetan", "Jomolhari", "Kailasa", serif;
+  /* Same type as Pydurma: the system UI font everywhere (headings included),
+     Noto Serif Tibetan for བོད་ཡིག. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-serif: var(--font-sans);
+  --font-tibetan: "Noto Serif Tibetan", "Jomolhari", "Monlam Uni OuChan2", "Kailasa", serif;
 }
 
 /* Off-white is the single, intended look — we do NOT auto-switch to a dark
@@ -76,10 +80,11 @@ body {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  font-weight: 700;
-  font-size: 1.15rem;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  font-size: 1.1rem;
 }
+/* The BDRC knot, as in Pydurma's top bar. */
+.brand-logo { height: 2rem; width: auto; display: block; flex: none; }
 .brand-mark {
   width: 30px;
   height: 30px;
@@ -1109,11 +1114,12 @@ kbd {
   flex: 1; min-width: 0; overflow-y: auto; padding: 1.25rem 2rem 1.5rem; box-sizing: border-box;
   background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
 }
-/* Cap and centre the page content so wide screens read as intentional margins
-   rather than content stranded against a big empty right side. */
+/* Page content starts right next to the sidebar (no centring, which left a
+   wide empty gap on big screens) and uses the full width; the card grid
+   simply adds columns as the window grows. */
 .workspace > .section,
 .workspace > .banner,
-.workspace > .admin-lede { max-width: 1040px; margin-left: auto; margin-right: auto; width: 100%; }
+.workspace > .admin-lede { width: 100%; }
 .workspace .hero { margin-top: 0; }
 .workspace .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
 @media (max-width: 760px) {

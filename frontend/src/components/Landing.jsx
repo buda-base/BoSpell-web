@@ -10,9 +10,9 @@ const SAMPLE = "བཀྲ་ཤིས་  བདེ་ལེགས །  ཆོ�
 
 export default function Landing() {
   const navigate = useNavigate();
-  // Always land on TiSpell's own branded sign-in card first (like the sibling
+  // Always land on BoSpell's own branded sign-in card first (like the sibling
   // cataloger app's LoginPage); that card is what then hands off to Auth0. This
-  // keeps TiSpell branding in front instead of dropping users straight onto
+  // keeps BoSpell branding in front instead of dropping users straight onto
   // Auth0's generic hosted page.
   const signIn = () => navigate("/login");
   // New users get the same card, hinted to start on Auth0's sign-up screen.
@@ -51,8 +51,8 @@ export default function Landing() {
     <div className="landing">
       <header className="landing-nav">
         <div className="brand">
-          <span className="brand-mark">T</span>
-          <span>TiSpell</span>
+          <img className="brand-logo" src="/bdrc-logo.svg" alt="" />
+          <span>BDRC BoSpell</span>
         </div>
         <button className="btn primary sm" onClick={signIn}>
           Sign in

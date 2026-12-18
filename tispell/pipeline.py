@@ -126,8 +126,14 @@ class PipelineCorrector:
             extra: Dict = {}
             if step == BYT5_STEP:
                 byt5_input = before
-                result = self.byt5.correct(before)
-                current = result["corrected_text"]
+                # The model only gets the words: leading/trailing whitespace (a
+                # line break the sentence starts with) is layout, not spelling,
+                # and the model drops it, which then showed as a change.
+                core = before.strip()
+                lead = before[:len(before) - len(before.lstrip())]
+                trail = before[len(before.rstrip()):]
+                result = self.byt5.correct(core) if core else {"corrected_text": "", "confidence": None}
+                current = lead + result["corrected_text"].strip() + trail
                 confidence = result.get("confidence")
             elif boortho_steps.enabled():
                 # BoOrtho errors propagate on purpose: the document fails with

@@ -25,8 +25,8 @@ export default function Login() {
     <div className="auth-page">
       <div className="auth-card">
         <div className="brand auth-brand">
-          <span className="brand-mark">T</span>
-          <span>TiSpell</span>
+          <img className="brand-logo" src="/bdrc-logo.svg" alt="" />
+          <span>BDRC BoSpell</span>
         </div>
         <h1 className="auth-title">{auth0Enabled && wantsSignup ? "Create your account" : "Sign in"}</h1>
         <p className="auth-sub">Review Tibetan documents and improve the spell checker.</p>

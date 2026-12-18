@@ -122,14 +122,29 @@ def run_step(step: str, text: str) -> Tuple[str, List[dict]]:
     bo = _import_boortho()
     seg = get_segmenter()
     fn = getattr(bo, STEP_FUNCTIONS[step])
+    # BoOrtho does not match a word at the very start of its input when that
+    # input begins with whitespace (a sentence that starts on a new line), so
+    # the same word was fixed in one sentence and missed in the next. Run it on
+    # the text without the surrounding whitespace, then put the whitespace back
+    # and shift the record offsets so they still point into ``text``.
+    core = text.strip()
+    lead = len(text) - len(text.lstrip())
+    prefix, suffix = text[:lead], text[lead + len(core):]
     try:
         if step == "particles":
-            result = fn(text, segmenter=seg, protect=PARTICLE_PROTECT)
+            result = fn(core, segmenter=seg, protect=PARTICLE_PROTECT)
         else:
-            result = fn(text, segmenter=seg)
+            result = fn(core, segmenter=seg)
     except bo.SegmenterUnavailableError as exc:
         raise BoOrthoError("BoOrtho step %r failed, tokenizer unavailable: %s"
                            % (step, exc)) from exc
     except bo.LexiconError as exc:
         raise BoOrthoError("BoOrtho step %r failed, bad lexicon: %s" % (step, exc)) from exc
-    return result.text, [dataclasses.asdict(r) for r in result.change_log]
+    records = []
+    for r in result.change_log:
+        d = dataclasses.asdict(r)
+        for key in ("start", "end"):
+            if isinstance(d.get(key), int):
+                d[key] += lead
+        records.append(d)
+    return prefix + result.text + suffix, records

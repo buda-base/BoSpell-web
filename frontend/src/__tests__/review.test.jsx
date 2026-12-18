@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewScreen, {
   syllableChanges, segmentPieces, decorateRuns, buildProvenance,
-  attributeChanges, normLabel, suggestionFeedback, stepOf, appliedChanges, reviewChanges, STEPS,
+  attributeChanges, normLabel, suggestionFeedback, stepOf, appliedChanges, effectiveDecisions, reviewChanges, STEPS,
 } from "../components/ReviewScreen";
 
 let segmentsData;
@@ -86,6 +86,11 @@ describe("syllableChanges", () => {
       ["སགའ་", "དགའ་"],
       ["ཞེའ་", "ཞེས་"],
     ]);
+  });
+
+  it("a line break turned into a space is not glued onto the next word's change", () => {
+    const changes = syllableChanges("པར་ཤོག\nཀུནའ་ལོ།", "པར་ཤོག ཀུན་དགའ་ལོ།");
+    expect(changes.map((c) => [c.original, c.suggestion])).toEqual([["ཀུནའ་", "ཀུན་དགའ་"]]);
   });
 
   it("ignores a difference that is only spaces", () => {
@@ -569,16 +574,49 @@ describe("step filter (an off step is not applied)", () => {
     expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཙེ་ཡིད་ཀྱིས།");
   });
 
-  it("keeps a decision made before the step was turned off", async () => {
+  it("turning a step off undoes its accepted change on screen and in the saved text; on again brings it back", async () => {
     const { container } = renderScreen();
     await screen.findByText("Test doc");
     fireEvent.mouseEnter(container.querySelector(".syl-change.step-archaic"));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByText("Accept"));
-    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
+    expect(submitReview.mock.calls[0][1].final_text).toBe("ཀོར་ཚེ་ཡིང་ཀྱིས།");
+
     fireEvent.click(chip("Archaic"));
+    // Off: no green mark, the original syllable, not counted, and re-saved as the original.
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(2));
+    expect(container.querySelector(".syl-change.step-archaic")).toBeNull();
+    expect(container.querySelector(".seg").textContent).toContain("ཙེ་");
+    expect(submitReview.mock.calls[1][1].action).toBe("keep");   // keep = the original text
+    expect(screen.getByText("0 of 1 decided")).toBeInTheDocument();
+
+    fireEvent.click(chip("Archaic"));
+    // On again: the earlier accept is remembered and saved again.
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(3));
+    expect(submitReview.mock.calls[2][1].final_text).toBe("ཀོར་ཚེ་ཡིང་ཀྱིས།");
     expect(container.querySelector(".syl-change.step-archaic").textContent).toBe("ཚེ་");
     expect(screen.getByText("1 of 2 decided")).toBeInTheDocument();
+  });
+
+  it("accepting while a step is off never applies that step's changes", async () => {
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    fireEvent.click(chip("Archaic"));
+    fireEvent.mouseEnter(container.querySelector(".syl-change"));   // the byT5 change
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByText("Accept"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    expect(submitReview.mock.calls.at(-1)[1].final_text).toBe("ཀོར་ཙེ་ཡིད་ཀྱིས།");
+  });
+
+  it("toggling a step writes nothing when no saved segment changes", async () => {
+    renderScreen();
+    await screen.findByText("Test doc");
+    fireEvent.click(chip("Archaic"));
+    fireEvent.click(chip("Archaic"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(submitReview).not.toHaveBeenCalled();
   });
 
   it("a hidden change takes no part in a joined run", () => {
@@ -597,14 +635,22 @@ describe("step filter (an off step is not applied)", () => {
     expect(stepOf(undefined)).toBe("byt5");
   });
 
-  it("an off step drops out unless its change was already decided", () => {
+  it("an off step drops out, decided or not", () => {
     const model = { id: "1:0", origin: "model" };
     const part = { id: "1:4", origin: "boortho", norm: { step: "particles" } };
     const all = [model, part];
-    expect(appliedChanges(all, new Set(), {})).toBe(all);
-    expect(appliedChanges(all, new Set(["byt5"]), {})).toEqual([part]);
-    expect(appliedChanges(all, new Set(["byt5", "particles"]), {})).toEqual([]);
-    expect(appliedChanges(all, new Set(["byt5"]), { "1:0": "accept" })).toEqual(all);
+    expect(appliedChanges(all, new Set())).toBe(all);
+    expect(appliedChanges(all, new Set(["byt5"]))).toEqual([part]);
+    expect(appliedChanges(all, new Set(["byt5", "particles"]))).toEqual([]);
+  });
+
+  it("an accepted change from an off step does not shape the saved text", () => {
+    const model = { origStart: 0, origin: "model" };
+    const arch = { origStart: 4, origin: "boortho", norm: { step: "archaic" } };
+    const local = { 0: "accept", 4: "accept" };
+    expect(effectiveDecisions([model, arch], local, new Set())).toBe(local);
+    expect(effectiveDecisions([model, arch], local, new Set(["archaic"]))).toEqual({ 0: "accept" });
+    expect(effectiveDecisions([model, arch], { 4: "keep" }, new Set(["archaic"]))).toEqual({ 4: "keep" });
   });
 });
 
