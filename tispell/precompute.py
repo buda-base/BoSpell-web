@@ -164,6 +164,41 @@ def run_precompute(session_factory: sessionmaker, corrector: Corrector,
                 document.status_detail = ("%s: %s" % (type(exc).__name__, exc))[:2000]
 
 
+# Statuses that mean "scoring started but never finished". A document is left
+# in one of these when the process stops mid-run (a redeploy, a crash, the free
+# host sleeping), because scoring runs in the web process and nothing else
+# picks it up.
+UNFINISHED_STATUSES = ("new", STATUS_PROCESSING)
+
+
+def unfinished_document_ids(session: Session) -> list:
+    """Ids of documents whose scoring was never finished, oldest first."""
+    return list(session.execute(
+        select(Document.id)
+        .where(Document.status.in_(UNFINISHED_STATUSES))
+        .order_by(Document.id)
+    ).scalars().all())
+
+
+def resume_unfinished(session_factory: sessionmaker, corrector: Corrector,
+                      document_ids: Optional[list] = None,
+                      batch_size: int = PRECOMPUTE_BATCH) -> list:
+    """Finish scoring documents a previous process left half-done.
+
+    Safe because :func:`run_precompute` only scores segments that are not yet
+    scored (and not reviewed): already-scored work is kept, nothing is redone.
+    One document at a time, so a restart never floods the model. Returns the
+    ids it ran. A failure on one document marks only that one ``failed``.
+    """
+    if document_ids is None:
+        with session_scope(session_factory) as session:
+            document_ids = unfinished_document_ids(session)
+    for document_id in document_ids:
+        log.info("precompute: resuming unfinished document %s", document_id)
+        run_precompute(session_factory, corrector, document_id, batch_size)
+    return list(document_ids)
+
+
 def scored_segment_count(session: Session, document_id: int) -> int:
     """How many of a document's segments carry a model suggestion."""
     return int(session.execute(

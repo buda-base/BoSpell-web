@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReviewScreen, {
   syllableChanges, segmentPieces, decorateRuns, buildProvenance,
-  attributeChanges, normLabel, suggestionFeedback, stepOf, appliedChanges, STEPS,
+  attributeChanges, normLabel, suggestionFeedback, stepOf, appliedChanges, reviewChanges, STEPS,
 } from "../components/ReviewScreen";
 
 let segmentsData;
@@ -717,5 +717,112 @@ describe("BoOrtho suggestions in the popup", () => {
     fireEvent.click(dialog.querySelector(".suggest-btn"));
     await waitFor(() => expect(submitReview).toHaveBeenCalled());
     expect(submitReview.mock.calls[0][1].final_text).toBe("ག་ཀ་ཅ་ང།");
+  });
+});
+
+
+describe("header while the spell check is running or failed", () => {
+  const unscored = (id) => seg({ id, index: id, tispell_output: null, model_version: null });
+
+  it("says it is still checking, never 'No spelling issues found', mid-check", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "processing" },
+      segments: [unscored(1), unscored(2)],
+    };
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(screen.getByText("Checking spelling… 0 of 2 sentences")).toBeInTheDocument();
+    expect(screen.queryByText(/No spelling issues found/)).toBeNull();
+  });
+
+  it("says the check failed instead of 'No spelling issues found'", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "failed" },
+      segments: [unscored(1)],
+    };
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(screen.getByText("Spell check failed")).toBeInTheDocument();
+    expect(screen.queryByText(/No spelling issues found/)).toBeNull();
+  });
+
+  it("still says 'No spelling issues found' once a finished check found none", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 1, original_text: "ག་ག།", tispell_output: "ག་ག།" })],
+    };
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(screen.getByText("No spelling issues found")).toBeInTheDocument();
+  });
+});
+
+
+describe("back-to-back errors are one change", () => {
+  const archaic = {
+    step: "archaic", replacement_type: "archaic", status: "applied",
+    source: "ཙེ", target: "ཚེ", start: 4, end: 6, entry: {},
+  };
+
+  it("merges two adjacent model fixes into one change", () => {
+    const changes = reviewChanges("སགའ་ཞེའ་བྱ།", "དགའ་ཞེས་བྱ།", []);
+    expect(changes.map((c) => [c.original, c.suggestion])).toEqual([["སགའ་ཞེའ་", "དགའ་ཞེས་"]]);
+    expect(changes[0].parts).toHaveLength(2);
+  });
+
+  it("keeps changes from different steps apart", () => {
+    const changes = reviewChanges("ཀོར་ཙེ་ཡིང་།", "ཀོར་ཚེ་ཡིད་།", [archaic]);
+    expect(changes.map((c) => [c.original, stepOf(c)])).toEqual([["ཙེ་", "archaic"], ["ཡིང་", "byt5"]]);
+  });
+
+  it("keeps changes on either side of a shad apart", () => {
+    const changes = reviewChanges("སགའ།ཞེའ་བྱ།", "དགའ།ཞེས་བྱ།", []);
+    expect(changes).toHaveLength(2);
+  });
+
+  it("shows one popup and saves both fixes on one accept", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({ id: 1, original_text: "སགའ་ཞེའ་བྱ།", tispell_output: "དགའ་ཞེས་བྱ།" })],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(container.querySelectorAll(".syl-change")).toHaveLength(1);
+    expect(screen.getByText("0 of 1 decided")).toBeInTheDocument();
+    fireEvent.mouseEnter(container.querySelector(".syl-change"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Change 1 of 1")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByText("Accept"));
+    await waitFor(() => expect(submitReview).toHaveBeenCalled());
+    // Both fixes in = the whole suggestion, saved as a plain accept.
+    expect(submitReview.mock.calls[0][1].action).toBe("accept");
+    expect(screen.getByText("1 of 1 decided")).toBeInTheDocument();
+  });
+
+  it("reloads a saved review that accepted both parts as accepted", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({
+        id: 1, original_text: "སགའ་ཞེའ་བྱ།", tispell_output: "དགའ་ཞེས་བྱ།",
+        my_review: { id: 5, action: "accept", final_text: "དགའ་ཞེས་བྱ།", model_version: "tibetan-byt5-v12b" },
+      })],
+    };
+    renderScreen();
+    await screen.findByText("Test doc");
+    expect(screen.getByText("1 of 1 decided")).toBeInTheDocument();
+  });
+
+  it("reloads an older review that fixed only one part as an edit, keeping its text", async () => {
+    segmentsData = {
+      document: { id: 1, title: "Test doc", status: "ready" },
+      segments: [seg({
+        id: 1, original_text: "སགའ་ཞེའ་བྱ།", tispell_output: "དགའ་ཞེས་བྱ།",
+        my_review: { id: 5, action: "edit", final_text: "དགའ་ཞེའ་བྱ།", model_version: "tibetan-byt5-v12b" },
+      })],
+    };
+    const { container } = renderScreen();
+    await screen.findByText("Test doc");
+    expect(screen.getByText("1 of 1 decided")).toBeInTheDocument();
+    expect(container.querySelector(".seg").textContent).toContain("དགའ་ཞེའ་");
   });
 });

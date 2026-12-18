@@ -11,6 +11,7 @@ in-memory DB and the FastAPI TestClient — no GPU, DB server or network:
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -18,8 +19,12 @@ from tispell.auth import DEV_USER_HEADER
 from tispell.corrector import FakeCorrector
 from tispell.db.models import Document, Review, Segment, User
 from tispell.ingest import ingest_document
+from fastapi.testclient import TestClient
+
+from tispell.app import create_app
 from tispell.precompute import (
-    _score_one_batch, run_precompute, score_document, scored_segment_count,
+    _score_one_batch, resume_unfinished, run_precompute, score_document,
+    scored_segment_count, unfinished_document_ids,
 )
 
 ADMIN = {DEV_USER_HEADER: "admin@example.com"}
@@ -104,12 +109,18 @@ def test_rescore_endpoint_is_owner_only(client):
 # --------------------------------------------------------------------------
 def _seed_document(session_factory) -> int:
     """Create an un-scored document with three segments; return its id."""
+    return _seed_document_titled(session_factory, "t")
+
+
+def _seed_document_titled(session_factory, title) -> int:
     with session_factory() as session:
-        admin = User(email="admin@example.com", role="admin")
-        session.add(admin)
-        session.flush()
+        admin = session.query(User).filter_by(email="admin@example.com").first()
+        if admin is None:
+            admin = User(email="admin@example.com", role="admin")
+            session.add(admin)
+            session.flush()
         doc = ingest_document(
-            session, title="t", filename="d.txt", data=TEXT.encode("utf-8"),
+            session, title=title, filename="d.txt", data=TEXT.encode("utf-8"),
             uploaded_by=admin.id)
         session.commit()
         return doc.id
@@ -232,3 +243,72 @@ def test_run_precompute_marks_failed_on_corrector_error(session_factory):
     run_precompute(session_factory, Boom(), doc_id)
     with session_factory() as session:
         assert session.get(Document, doc_id).status == "failed"
+
+
+# --------------------------------------------------------------------------
+# Resuming scoring a previous process left unfinished (redeploy / restart)
+# --------------------------------------------------------------------------
+class _CountingCorrector(FakeCorrector):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def correct(self, text):
+        self.calls += 1
+        return super().correct(text)
+
+
+def _set_status(session_factory, doc_id, status):
+    with session_factory() as session:
+        session.get(Document, doc_id).status = status
+        session.commit()
+
+
+def _status(session_factory, doc_id):
+    with session_factory() as session:
+        return session.get(Document, doc_id).status
+
+
+def test_resume_finishes_a_document_left_processing_without_redoing_work(session_factory):
+    doc_id = _seed_document(session_factory)
+    # A previous process scored one segment, then died mid-run.
+    with session_factory() as session:
+        assert _score_one_batch(session, doc_id, FakeCorrector(), 1) == 1
+        session.commit()
+    _set_status(session_factory, doc_id, "processing")
+
+    counting = _CountingCorrector()
+    assert resume_unfinished(session_factory, counting) == [doc_id]
+    assert counting.calls == 2                      # only the two unscored segments
+    with session_factory() as session:
+        assert scored_segment_count(session, doc_id) == 3
+    assert _status(session_factory, doc_id) == "ready"
+
+
+def test_unfinished_ids_are_new_and_processing_only(session_factory):
+    ids = [_seed_document_titled(session_factory, t) for t in ("a", "b", "c", "d")]
+    for doc_id, status in zip(ids, ("new", "processing", "ready", "failed")):
+        _set_status(session_factory, doc_id, status)
+    with session_factory() as session:
+        assert unfinished_document_ids(session) == ids[:2]
+
+
+def test_app_startup_resumes_a_stuck_document(session_factory):
+    doc_id = _seed_document(session_factory)
+    _set_status(session_factory, doc_id, "processing")
+    app = create_app(session_factory=session_factory, corrector=FakeCorrector())
+    with TestClient(app):
+        deadline = time.time() + 10
+        while _status(session_factory, doc_id) != "ready" and time.time() < deadline:
+            time.sleep(0.05)
+    assert _status(session_factory, doc_id) == "ready"
+
+
+def test_app_startup_resume_can_be_switched_off(session_factory, monkeypatch):
+    monkeypatch.setenv("TISPELL_RESUME_SCORING", "0")
+    doc_id = _seed_document(session_factory)
+    _set_status(session_factory, doc_id, "processing")
+    app = create_app(session_factory=session_factory, corrector=FakeCorrector())
+    with TestClient(app):
+        time.sleep(0.3)
+    assert _status(session_factory, doc_id) == "processing"
