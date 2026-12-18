@@ -35,12 +35,18 @@ def _install_fake_httpx(monkeypatch, response_json):
         def json(self):
             return response_json
 
-    def post(url, json=None, headers=None, timeout=None):
-        calls.update(url=url, json=json, headers=headers or {}, timeout=timeout)
-        return FakeResponse()
+    class Client:
+        def __init__(self, timeout=None, **_):
+            calls["timeout"] = timeout
+            calls["clients"] = calls.get("clients", 0) + 1
+
+        def post(self, url, json=None, headers=None):
+            calls.update(url=url, json=json, headers=headers or {})
+            calls["posts"] = calls.get("posts", 0) + 1
+            return FakeResponse()
 
     fake = types.ModuleType("httpx")
-    fake.post = post
+    fake.Client = Client
     monkeypatch.setitem(sys.modules, "httpx", fake)
     return calls
 
@@ -57,6 +63,24 @@ def test_modal_corrector_posts_text_and_parses_response(monkeypatch):
     assert calls["json"] == {"text": "ཀ  ཁ།"}
     assert calls["headers"]["Authorization"] == "Bearer sekret"
     assert c.model_version == "tibetan-byt5-v12b"
+
+
+def test_modal_corrector_reuses_one_connection_for_many_sentences(monkeypatch):
+    calls = _install_fake_httpx(monkeypatch, {"corrected_text": "x", "confidence": None})
+    c = ModalCorrector("https://x.modal.run", token="t")
+    for _ in range(5):
+        c.correct("ཀ")
+    assert calls["posts"] == 5
+    assert calls["clients"] == 1          # one client (one TLS session), not one per call
+
+
+def test_modal_corrector_parallel_comes_from_env(monkeypatch):
+    monkeypatch.delenv("TISPELL_MODAL_PARALLEL", raising=False)
+    assert ModalCorrector("https://x").max_parallel == 3
+    monkeypatch.setenv("TISPELL_MODAL_PARALLEL", "1")
+    assert ModalCorrector("https://x").max_parallel == 1
+    monkeypatch.setenv("TISPELL_MODAL_PARALLEL", "junk")
+    assert ModalCorrector("https://x").max_parallel == 3
 
 
 def test_modal_corrector_without_token_sends_no_auth_header(monkeypatch):

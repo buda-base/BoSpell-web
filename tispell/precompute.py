@@ -24,6 +24,7 @@ request's session is already closed by the time it runs.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from sqlalchemy import func, select
@@ -86,6 +87,22 @@ def score_document(session: Session, document: Document,
     return scored
 
 
+def _correct_all(corrector: Corrector, texts):
+    """Correct ``texts`` in order, up to ``corrector.max_parallel`` at a time.
+
+    Only the network calls run in threads; the database is touched by the
+    caller afterwards, on its own thread. Results come back in input order. If
+    any call fails, the error is raised (the batch is not stored) exactly as
+    with one-at-a-time scoring.
+    """
+    workers = max(1, int(getattr(corrector, "max_parallel", 1) or 1))
+    if workers == 1 or len(texts) < 2:
+        return [corrector.correct(t) for t in texts]
+    with ThreadPoolExecutor(max_workers=min(workers, len(texts)),
+                            thread_name_prefix="score") as pool:
+        return list(pool.map(corrector.correct, texts))
+
+
 def _score_one_batch(session: Session, document_id: int,
                      corrector: Corrector, batch_size: int) -> int:
     """Score the next ``batch_size`` not-yet-scored, not-yet-reviewed segments.
@@ -107,8 +124,8 @@ def _score_one_batch(session: Session, document_id: int,
     if not batch:
         return 0
     model_version = getattr(corrector, "model_version", None)
-    for segment in batch:
-        result = corrector.correct(segment.original_text)
+    results = _correct_all(corrector, [segment.original_text for segment in batch])
+    for segment, result in zip(batch, results):
         segment.tispell_output = result["corrected_text"]
         segment.confidence = result["confidence"]
         segment.model_version = model_version

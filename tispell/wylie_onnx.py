@@ -35,6 +35,11 @@ from .corrector import Correction
 log = logging.getLogger("tispell.model")
 
 ONNX_DIR_ENV = "TISPELL_ONNX_DIR"
+# How many CPU threads the model may use. Unset = onnxruntime's default (one
+# per core it can see). In a container that sees the host's many cores but is
+# only given a few, that default oversubscribes and runs slower, so the Modal
+# image sets this to the cores it pays for.
+ONNX_THREADS_ENV = "TISPELL_ONNX_THREADS"
 ONNX_MODEL_VERSION = "bo-spell-checker-byt5s-wylie-v11-onnx-int8"
 
 # Cut after every shad, and at every line break; keep the shad and the line
@@ -95,8 +100,16 @@ class WylieOnnxCorrector:
                 conv = pyewts.pyewts()
                 self._to_wy, self._to_bo = conv.toWylie, conv.toUnicode
                 self._tok = AutoTokenizer.from_pretrained(self.model_dir)
+                kwargs = {}
+                threads = int(os.environ.get(ONNX_THREADS_ENV) or 0)
+                if threads > 0:
+                    import onnxruntime as ort
+                    opts = ort.SessionOptions()
+                    opts.intra_op_num_threads = threads
+                    opts.inter_op_num_threads = 1
+                    kwargs["session_options"] = opts
                 self._model = ORTModelForSeq2SeqLM.from_pretrained(
-                    self.model_dir, provider="CPUExecutionProvider")
+                    self.model_dir, provider="CPUExecutionProvider", **kwargs)
                 # optimum sizes the empty key/value cache as d_model // heads;
                 # byT5-small here uses d_kv = 64 (same fix as predict_ct2.py).
                 self._model.decoder.embed_size_per_head = self._model.config.d_kv

@@ -312,3 +312,79 @@ def test_app_startup_resume_can_be_switched_off(session_factory, monkeypatch):
     with TestClient(app):
         time.sleep(0.3)
     assert _status(session_factory, doc_id) == "processing"
+
+
+# --------------------------------------------------------------------------
+# Several sentences at once (the hosted model runs on up to 3 machines)
+# --------------------------------------------------------------------------
+import threading as _threading
+
+from tispell.precompute import _correct_all
+
+
+class _SlowParallelCorrector(FakeCorrector):
+    """Takes 0.2 s per sentence and records how many ran at the same time."""
+
+    def __init__(self, max_parallel):
+        super().__init__()
+        self.max_parallel = max_parallel
+        self.running = self.peak = 0
+        self._lock = _threading.Lock()
+
+    def correct(self, text):
+        with self._lock:
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        time.sleep(0.2)
+        with self._lock:
+            self.running -= 1
+        return super().correct(text)
+
+
+def test_sentences_are_sent_up_to_max_parallel_at_once_and_stay_in_order():
+    c = _SlowParallelCorrector(max_parallel=3)
+    texts = ["ཀ་%d།" % i for i in range(6)]
+    t = time.perf_counter()
+    out = _correct_all(c, texts)
+    took = time.perf_counter() - t
+    assert out == [FakeCorrector().correct(x) for x in texts]   # same order as the input
+    assert c.peak == 3                                           # never more than allowed
+    assert took < 0.6                                            # 2 rounds of 0.2 s, not 6
+
+
+def test_a_corrector_without_max_parallel_runs_one_at_a_time():
+    c = _SlowParallelCorrector(max_parallel=1)
+    _correct_all(c, ["ཀ།", "ཁ།", "ག།"])
+    assert c.peak == 1
+
+
+def test_parallel_scoring_fills_every_segment(session_factory):
+    doc_id = _seed_document(session_factory)
+    run_precompute(session_factory, _SlowParallelCorrector(max_parallel=3), doc_id)
+    with session_factory() as session:
+        assert session.get(Document, doc_id).status == "ready"
+        segs = session.query(Segment).filter_by(document_id=doc_id).all()
+        assert segs and all(s.model_version for s in segs)
+
+
+def test_one_failing_sentence_in_a_parallel_batch_fails_the_document(session_factory):
+    doc_id = _seed_document(session_factory)
+
+    class HalfBroken(_SlowParallelCorrector):
+        def correct(self, text):
+            if "བོད" in text:
+                raise RuntimeError("model unavailable")
+            return super().correct(text)
+
+    run_precompute(session_factory, HalfBroken(max_parallel=3), doc_id)
+    with session_factory() as session:
+        assert session.get(Document, doc_id).status == "failed"
+
+
+def test_with_boortho_on_the_pipeline_scores_one_at_a_time(monkeypatch):
+    from tispell.pipeline import PipelineCorrector
+    inner = _SlowParallelCorrector(max_parallel=3)
+    monkeypatch.delenv("TISPELL_BOORTHO", raising=False)
+    assert PipelineCorrector(inner, steps=["byt5"]).max_parallel == 3
+    monkeypatch.setenv("TISPELL_BOORTHO", "1")
+    assert PipelineCorrector(inner, steps=["byt5"]).max_parallel == 1

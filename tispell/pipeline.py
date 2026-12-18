@@ -93,6 +93,18 @@ class PipelineCorrector:
             raise ValueError("the byt5 step may appear at most once")
 
     @property
+    def max_parallel(self) -> int:
+        """How many segments may be corrected at once.
+
+        Only the hosted model is known to be safe to call from several threads.
+        The BoOrtho steps (botok tokenizer, lexicon matcher) have not been
+        checked for that, so with BoOrtho on everything runs one at a time.
+        """
+        if boortho_steps.enabled():
+            return 1
+        return max(1, int(getattr(self.byt5, "max_parallel", 1) or 1))
+
+    @property
     def model_version(self) -> str:
         """Provenance stamp stored on every segment (DB column is String(100))."""
         inner = getattr(self.byt5, "model_version", "") or "no-model"
