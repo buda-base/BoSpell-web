@@ -513,13 +513,8 @@ kbd {
   color: var(--text);
   white-space: pre-wrap;
 }
-.book-text .seg {
-  cursor: pointer;
-  border-radius: 4px;
-  padding: 1px 1px;
-  transition: background 0.1s ease;
-}
-.book-text .seg:hover { background: var(--surface-2); }
+/* A sentence (.seg) is only how the server splits the work. On the page the
+   text reads as the uploaded file: no box, padding or hover tint per sentence. */
 .book-text .seg.reviewed { border-bottom: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
 .book-text .seg.edited { border-bottom: 2px solid var(--accent); }
 .book-text .seg.flagged {
@@ -1028,6 +1023,11 @@ kbd {
   gap: 0.75rem;
 }
 .compose-doc-title { font-size: 1.1rem; font-weight: 600; color: var(--text); }
+/* The Check spelling button sits at the right end of the title row. */
+.compose-check { margin-left: auto; white-space: nowrap; flex: none; }
+.compose-doc-title { white-space: nowrap; }
+.compose-hint { margin-left: auto; color: var(--text-muted); font-size: 0.85rem; }
+.compose-hint + .compose-check { margin-left: 0; }
 .compose-status {
   display: inline-flex;
   align-items: center;
