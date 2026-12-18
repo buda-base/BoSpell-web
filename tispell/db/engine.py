@@ -110,6 +110,7 @@ _ADDED_COLUMNS = (
     ("segments", "stage_outputs", "JSON"),
     ("documents", "status_detail", "TEXT"),
     ("reviews", "suggestion_feedback", "JSON"),
+    ("segments", "scored_at", "TIMESTAMP"),
 )
 
 

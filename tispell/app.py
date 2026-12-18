@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -39,7 +40,7 @@ from .suggestions import resolve_suggestions
 from .db.engine import health_check, make_sessionmaker, session_scope
 from .db.models import Claim, Document, Review, Segment, User
 from .ingest import MAX_DOCUMENT_BYTES, IngestError, ingest_document
-from .precompute import (resume_unfinished, run_precompute, scored_segment_count,
+from .precompute import (resume_unfinished, run_precompute, scored_segment_count, set_focus,
                          unfinished_document_ids)
 from .reviews import (ReviewError, latest_review_for, review_as_dict,
                       submit_review)
@@ -176,6 +177,9 @@ def create_app(session_factory: Optional[sessionmaker] = None,
     defaults to the deterministic fake.
     """
     app = FastAPI(title="TiSpell v2", version="0.2.0")
+    # A whole book of Tibetan JSON shrinks several times over when compressed.
+    from starlette.middleware.gzip import GZipMiddleware
+    app.add_middleware(GZipMiddleware, minimum_size=2048)
     app.state.session_factory = session_factory
     app.state.corrector = corrector or default_pipeline_corrector()
 
@@ -474,21 +478,56 @@ def create_app(session_factory: Optional[sessionmaker] = None,
 
     @app.get("/api/documents/{document_id}/segments")
     def read_segments(document_id: int, request: Request,
+                      scored_after: Optional[str] = None,
                       session: Session = Depends(get_db)) -> dict:
-        """Read a document's segments back, in order."""
+        """Read a document's segments back, in order.
+
+        With ``scored_after`` (the ``cursor`` of an earlier call) only the
+        segments scored since then come back, so a screen watching a book being
+        checked re-reads a few sentences, not the whole book, on every look.
+        """
         user = _require_user(session, request)
         document = session.get(Document, document_id)
         if document is None or document.uploaded_by != user.id:
             raise HTTPException(status_code=404, detail="Document not found")
-        segments = session.execute(
-            select(Segment).where(Segment.document_id == document_id)
-            .order_by(Segment.index)).scalars().all()
+        query = select(Segment).where(Segment.document_id == document_id)
+        if scored_after:
+            try:
+                since = datetime.fromisoformat(scored_after)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Bad scored_after")
+            # >= so a batch stored in the same instant is never missed; the
+            # screen simply replaces a sentence it already has.
+            query = query.where(Segment.scored_at >= since)
+        segments = session.execute(query.order_by(Segment.index)).scalars().all()
+        # One query for the caller's reviews of these segments (not one per
+        # segment, which is thousands of queries for a book).
+        latest = {}
+        if segments:
+            ids = [s.id for s in segments]
+            for i in range(0, len(ids), 900):
+                for r in session.execute(
+                        select(Review)
+                        .where(Review.segment_id.in_(ids[i:i + 900]),
+                               Review.reviewer_id == user.id)
+                        .order_by(Review.id)).scalars():
+                    latest[r.segment_id] = r
+        cursor = session.execute(
+            select(func.max(Segment.scored_at))
+            .where(Segment.document_id == document_id)).scalar()
+        scored = scored_segment_count(session, document_id)
+        total = session.execute(
+            select(func.count(Segment.id))
+            .where(Segment.document_id == document_id)).scalar()
         return {
             "document": {
                 "id": document.id,
                 "title": document.title,
                 "status": document.status,
             },
+            "total": total,
+            "scored": scored,
+            "cursor": cursor.isoformat() if cursor else None,
             "segments": [
                 {
                     "id": s.id,
@@ -507,12 +546,27 @@ def create_app(session_factory: Optional[sessionmaker] = None,
                     "suggestions": resolve_suggestions(s.original_text, s.stage_outputs),
                     # The caller's latest review of this segment, if any, so the
                     # review screen can resume where they left off.
-                    "my_review": review_as_dict(
-                        latest_review_for(session, s.id, user.id)),
+                    "my_review": review_as_dict(latest.get(s.id)),
                 }
                 for s in segments
             ],
         }
+
+    @app.post("/api/documents/{document_id}/focus")
+    def focus_document(document_id: int, request: Request, body: dict,
+                       session: Session = Depends(get_db)) -> dict:
+        """Tell the checker where the reader is (a segment index), so the
+        sentences there are checked next."""
+        user = _require_user(session, request)
+        document = session.get(Document, document_id)
+        if document is None or document.uploaded_by != user.id:
+            raise HTTPException(status_code=404, detail="Document not found")
+        try:
+            index = int(body.get("index", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="index must be a number")
+        set_focus(document.id, index)
+        return {"id": document.id, "focus": index}
 
     @app.get("/api/pool")
     def read_pool(request: Request,

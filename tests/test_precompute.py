@@ -38,6 +38,16 @@ def _admin_allowlist(monkeypatch):
     monkeypatch.setenv("TISPELL_ADMIN_EMAILS", "admin@example.com")
 
 
+@pytest.fixture(autouse=True)
+def _no_reading_focus_between_tests():
+    # Document ids repeat across tests (a fresh database each time), so a
+    # reading position left by one test must not steer the next.
+    from tispell import precompute
+    precompute._focus.clear()
+    yield
+    precompute._focus.clear()
+
+
 def _upload(client, name="doc.txt", data=TEXT, title="A document", headers=ADMIN):
     return client.post(
         "/api/documents",
@@ -381,10 +391,154 @@ def test_one_failing_sentence_in_a_parallel_batch_fails_the_document(session_fac
         assert session.get(Document, doc_id).status == "failed"
 
 
-def test_with_boortho_on_the_pipeline_scores_one_at_a_time(monkeypatch):
+def test_with_boortho_on_the_model_calls_still_overlap(monkeypatch):
+    # BoOrtho takes its own lock (one call at a time); the model calls, the
+    # slow part, keep running in parallel either way.
     from tispell.pipeline import PipelineCorrector
     inner = _SlowParallelCorrector(max_parallel=3)
     monkeypatch.delenv("TISPELL_BOORTHO", raising=False)
     assert PipelineCorrector(inner, steps=["byt5"]).max_parallel == 3
     monkeypatch.setenv("TISPELL_BOORTHO", "1")
-    assert PipelineCorrector(inner, steps=["byt5"]).max_parallel == 1
+    assert PipelineCorrector(inner, steps=["byt5"]).max_parallel == 3
+
+
+# --------------------------------------------------------------------------
+# Books: check where the reader is first; re-read only what changed
+# --------------------------------------------------------------------------
+BOOK = "".join("ཀ་ཁ་ག་ང་%d།" % i for i in range(10))
+
+
+def _seed_book(session_factory) -> int:
+    with session_factory() as session:
+        admin = session.query(User).filter_by(email="admin@example.com").first()
+        if admin is None:
+            admin = User(email="admin@example.com", role="admin")
+            session.add(admin)
+            session.flush()
+        doc = ingest_document(session, title="book", filename="b.txt",
+                              data=BOOK.encode("utf-8"), uploaded_by=admin.id)
+        session.commit()
+        return doc.id
+
+
+def _scored_indexes(session_factory, doc_id):
+    with session_factory() as session:
+        return sorted(s.index for s in session.query(Segment).filter_by(document_id=doc_id)
+                      if s.model_version is not None)
+
+
+def test_the_readers_place_is_checked_next(session_factory):
+    from tispell.precompute import set_focus
+    doc_id = _seed_book(session_factory)
+    with session_factory() as session:
+        _score_one_batch(session, doc_id, FakeCorrector(), batch_size=2)
+        session.commit()
+    assert _scored_indexes(session_factory, doc_id) == [0, 1]
+    set_focus(doc_id, 6)  # the reader jumped ahead
+    with session_factory() as session:
+        _score_one_batch(session, doc_id, FakeCorrector(), batch_size=2)
+        session.commit()
+    assert _scored_indexes(session_factory, doc_id) == [0, 1, 6, 7]
+    with session_factory() as session:  # past the end, it wraps to the start
+        _score_one_batch(session, doc_id, FakeCorrector(), batch_size=3)
+        session.commit()
+    assert _scored_indexes(session_factory, doc_id) == [0, 1, 2, 6, 7, 8, 9]
+    set_focus(doc_id, 0)
+
+
+def test_focus_endpoint_is_owner_only(client):
+    doc_id = _upload(client).json()["id"]
+    assert client.post(f"/api/documents/{doc_id}/focus", json={"index": 3},
+                       headers=ADMIN).json() == {"id": doc_id, "focus": 3}
+    assert client.post(f"/api/documents/{doc_id}/focus", json={"index": 3},
+                       headers=ANNOTATOR).status_code == 404
+
+
+def test_segments_since_a_cursor_are_only_the_newly_scored(client, session_factory):
+    doc_id = _upload(client, data=BOOK).json()["id"]
+    full = client.get(f"/api/documents/{doc_id}/segments", headers=ADMIN).json()
+    assert full["total"] == 10 and full["scored"] == 10 and len(full["segments"]) == 10
+    cursor = full["cursor"]
+    assert cursor
+    # Re-score one sentence later: exactly that one is new.
+    from datetime import datetime, timedelta
+    with session_factory() as session:
+        seg = session.query(Segment).filter_by(document_id=doc_id, index=4).one()
+        seg.scored_at = datetime.utcnow() + timedelta(seconds=5)
+        later = seg.scored_at
+        session.commit()
+    newer = client.get(f"/api/documents/{doc_id}/segments",
+                       params={"scored_after": later.isoformat()}, headers=ADMIN).json()
+    assert [s["index"] for s in newer["segments"]] == [4]
+    assert client.get(f"/api/documents/{doc_id}/segments",
+                      params={"scored_after": "not a time"}, headers=ADMIN).status_code == 422
+
+
+# --------------------------------------------------------------------------
+# Pre-pass: abbreviation + variants run ahead of the model over the book
+# --------------------------------------------------------------------------
+class _CountingModel(FakeCorrector):
+    def __init__(self):
+        self.calls = 0
+
+    def correct(self, text):
+        self.calls += 1
+        return super().correct(text)
+
+
+def test_pre_then_correct_equals_one_full_run_and_reuses_the_pre_steps(monkeypatch):
+    from tispell import pipeline as pl
+    monkeypatch.delenv("TISPELL_BOORTHO", raising=False)
+    pc = pl.PipelineCorrector(FakeCorrector())
+    text = "ཀ་ཁ་ག་ང།\n"
+    pre = pc.pre(text)
+    assert pre["stage_outputs"]["partial"] is True
+    assert [s["step"] for s in pre["stage_outputs"]["stages"]] == pc.pre_steps
+    calls = []
+    real = pl.normalize.normalize_step
+    monkeypatch.setattr(pl.normalize, "normalize_step",
+                        lambda t, step: calls.append(step) or real(t, step))
+    resumed = pc.correct(text, prior=pre["stage_outputs"])
+    assert not set(calls) & set(pc.pre_steps)          # not run again
+    full = pc.correct(text)
+    assert resumed["corrected_text"] == full["corrected_text"]
+    assert [s["step"] for s in resumed["stage_outputs"]["stages"]] == pc.steps
+    assert "partial" not in resumed["stage_outputs"]
+
+
+def test_a_round_checks_20_fully_and_runs_the_pre_steps_200_ahead(session_factory, monkeypatch):
+    from tispell import precompute as pre_mod
+    from tispell.pipeline import PipelineCorrector
+    monkeypatch.delenv("TISPELL_BOORTHO", raising=False)
+    big = "".join("ཀ་ཁ་%d།" % i for i in range(300))
+    with session_factory() as session:
+        admin = User(email="pre@example.com", role="admin")
+        session.add(admin)
+        session.flush()
+        doc_id = ingest_document(session, title="big", filename="b.txt",
+                                 data=big.encode("utf-8"), uploaded_by=admin.id).id
+        session.commit()
+    model = _CountingModel()
+    pc = PipelineCorrector(model)
+    with session_factory() as session:
+        assert pre_mod._score_one_batch(session, doc_id, pc, 20) == 20
+        session.commit()
+    with session_factory() as session:
+        assert pre_mod._pre_one_batch(session, doc_id, pc) == 200
+        session.commit()
+    with session_factory() as session:
+        segs = session.query(Segment).filter_by(document_id=doc_id).order_by(Segment.index).all()
+        full = [s.index for s in segs if s.model_version]
+        partial = [s.index for s in segs if s.model_version is None and s.tispell_output is not None]
+        untouched = [s.index for s in segs if s.tispell_output is None]
+    assert full == list(range(20))
+    assert partial == list(range(20, 220))
+    assert len(untouched) == 80
+    assert model.calls == 20                       # the pre-pass never calls the model
+    # The rest finishes; partial sentences get the model without redoing pre steps.
+    pre_mod.run_precompute(session_factory, pc, doc_id)
+    with session_factory() as session:
+        segs = session.query(Segment).filter_by(document_id=doc_id).all()
+        assert all(s.model_version for s in segs)
+        assert not any((s.stage_outputs or {}).get("partial") for s in segs)
+    assert model.calls == 300
