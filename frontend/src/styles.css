@@ -271,22 +271,25 @@ body {
   padding: 0.55rem 1rem;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: transform 0.05s ease, background 0.15s ease, border-color 0.15s ease;
+  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms ease, border-color 150ms ease;
 }
-.btn:hover { background: var(--surface-2); }
-.btn:active { transform: translateY(1px); }
-.btn:disabled { opacity: 0.55; cursor: progress; }
+/* Hover only on devices that can hover (no sticky hover on touch). A press
+   scales down slightly so the button visibly answers; disabled never moves. */
+@media (hover: hover) { .btn:hover:not(:disabled) { background: var(--surface-2); } }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .btn.primary {
   background: var(--brand);
   color: var(--brand-ink);
   border-color: transparent;
 }
-.btn.primary:hover { background: color-mix(in srgb, var(--brand) 88%, #000); }
+@media (hover: hover) { .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--brand) 88%, #000); } }
 .btn.ghost { background: transparent; }
-.btn.ghost:hover { background: var(--surface-2); }
+@media (hover: hover) { .btn.ghost:hover:not(:disabled) { background: var(--surface-2); } }
 .btn.sm { padding: 0.4rem 0.75rem; font-size: 0.82rem; }
 .btn.danger { background: transparent; color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
-.btn.danger:hover { background: var(--warn-soft); }
+@media (hover: hover) { .btn.danger:hover:not(:disabled) { background: var(--warn-soft); } }
 .card-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 
 .link-btn {
@@ -359,7 +362,7 @@ body {
   margin-bottom: 10px;
 }
 .review-doc-title { font-weight: 600; flex: 1; }
-.review-progress { color: var(--text-muted); font-size: 0.9rem; }
+.review-progress { color: var(--text-muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .review-track {
   height: 6px;
   background: var(--track);
@@ -1177,5 +1180,6 @@ kbd {
 .step-chip:disabled { opacity: 0.45; cursor: default; }
 .step-chip:focus-visible { outline: 2px solid var(--sc); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) { transform: none; }
   .step-chip, .step-chip .step-dot, .book-text .syl.syl-change { transition: none; }
 }

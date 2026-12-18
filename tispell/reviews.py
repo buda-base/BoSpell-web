@@ -86,7 +86,9 @@ def submit_review(session: Session, segment: Segment, reviewer_id: int,
     ``provenance`` is the optional per-label breakdown the client computes for a
     segment review — one entry per changed syllable, each tagged with how the
     label came to be (``model_accepted``, ``model_overcorrected_kept``,
-    ``human_fixed_missed`` or ``human_override``). When given it is stored in the
+    ``human_fixed_missed`` or ``human_override``) and with the pipeline ``step``
+    that proposed it (``abbreviation``, ``variants``, ``byt5``, ``archaic``,
+    ``particles``; null for a span only the human touched). When given it is stored in the
     ``edit_spans`` JSON column verbatim, so the training export can say exactly
     which parts of a sentence were the model's and which were the human's. When
     omitted we fall back to the plain char-span diff for an edit.

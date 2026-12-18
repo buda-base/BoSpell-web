@@ -123,6 +123,14 @@ export function stepOf(change) {
   return change && change.origin === "boortho" && change.norm ? change.norm.step : "byt5";
 }
 
+// The changes in play, in document order: those whose step is switched on in
+// the filter, plus any already decided (an off step is not applied, but a
+// decision the reviewer made stands until they change it).
+export function appliedChanges(changes, hiddenSteps, decisions) {
+  if (!hiddenSteps || hiddenSteps.size === 0) return changes;
+  return changes.filter((ch) => !hiddenSteps.has(stepOf(ch)) || (decisions && decisions[ch.id]));
+}
+
 export function normLabel(rec) {
   if (!rec) return "";
   const kind = String(rec.replacement_type || "").replace(/-/g, " ");
@@ -216,6 +224,9 @@ function composeBody(original, changes, decisions, manuals) {
 //   model_overcorrected_kept  model flagged it, human kept the original
 //   human_override            model flagged it, human typed a different answer
 //   human_fixed_missed        model did NOT flag it, human corrected it anyway
+// Each entry also records `step`: which pipeline step proposed the change
+// ("abbreviation", "variants", "byt5", "archaic", "particles"), or null for a
+// span only the human touched. "model_*" decisions cover every step's proposal.
 export function buildProvenance(original, changes, decisions, manuals) {
   const base = bodyOf(original);
   const manualList = manuals || [];
@@ -247,6 +258,7 @@ export function buildProvenance(original, changes, decisions, manuals) {
       model_suggestion: ch.suggestion,
       final: finalText,
       decision,
+      step: stepOf(ch),
     });
   }
 
@@ -261,6 +273,7 @@ export function buildProvenance(original, changes, decisions, manuals) {
       model_suggestion: null, // the model never flagged this span
       final: m.text,
       decision: "human_fixed_missed",
+      step: null,
     });
   }
 
@@ -384,6 +397,9 @@ export default function ReviewScreen() {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [decisions, setDecisions] = useState({});
+  // Latest decisions for effects that should not re-run on every decision.
+  const decisionsRef = useRef(decisions);
+  decisionsRef.current = decisions;
   const [manuals, setManuals] = useState({});
   const [sources, setSources] = useState({});
   const [history, setHistory] = useState([]);
@@ -391,8 +407,9 @@ export default function ReviewScreen() {
   const inputRef = useRef(null);
   const openTimer = useRef(null);
   const closeTimer = useRef(null);
-  // Steps whose highlights are switched off. View-only: it never changes what is
-  // decided or saved, only what is drawn.
+  // Steps switched off in the filter. An off step is NOT applied: its undecided
+  // changes read as the original text (and so stay original when the segment is
+  // saved or downloaded). Changes the reviewer already decided keep that decision.
   const [hiddenSteps, setHiddenSteps] = useState(() => new Set());
   const toggleStep = useCallback((key) => {
     setHiddenSteps((prev) => {
@@ -496,7 +513,9 @@ export default function ReviewScreen() {
     return rows;
   }, [segments, sources]);
 
-  const openChanges = changes.filter((ch) => !decisions[ch.id]);
+  // The changes in play: every step that is on, plus anything already decided.
+  const activeChanges = appliedChanges(changes, hiddenSteps, decisions);
+  const openChanges = activeChanges.filter((ch) => !decisions[ch.id]);
 
   // How many highlights each step has in this document (changes + suggestions).
   const stepCounts = useMemo(() => {
@@ -583,7 +602,7 @@ export default function ReviewScreen() {
     const seg = segmentById(change.segmentId);
     if (!seg || busy) return;
     const base = baseFor(seg);
-    const segChanges = syllableChanges(base, seg.tispell_output);
+    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
     const wasOpen = !decisions[change.id] && !(missed && missed.hover);
     const next = { ...decisions, [change.id]: choice };
     const nextManuals = (manuals[seg.id] || []).filter((m) => m.origStart !== change.origStart);
@@ -632,7 +651,7 @@ export default function ReviewScreen() {
     const seg = segmentById(missed.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = syllableChanges(base, seg.tispell_output);
+    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
     const change = segChanges.find((ch) => ch.origStart === rs && ch.origEnd === re);
     const changeKey = `${seg.id}:${rs}`;
     const nextDecisions = { ...decisions };
@@ -674,17 +693,27 @@ export default function ReviewScreen() {
   }, [missed, missedText, busy, decisions, manuals, segmentById, applyReview, baseFor]);
 
 
+  // Prev/Next (and Enter) move only through the highlights on screen: an off
+  // step's undecided changes are not applied, so there is nothing to visit.
   const jump = useCallback((direction) => {
-    if (changes.length === 0) return;
-    const at = focusId ? changes.findIndex((c) => c.id === focusId) : -1;
-    const n = changes.length;
+    const shown = appliedChanges(changes, hiddenSteps, decisions);
+    if (shown.length === 0) return;
+    const at = focusId ? shown.findIndex((c) => c.id === focusId) : -1;
+    const n = shown.length;
     if (direction < 0) {
-      goTo(changes[(at - 1 + n) % n]);
+      goTo(shown[(at - 1 + n) % n]);
       return;
     }
-    const ordered = [...changes.slice(at + 1), ...changes.slice(0, at + 1)];
+    const ordered = [...shown.slice(at + 1), ...shown.slice(0, at + 1)];
     goTo(ordered.find((c) => !decisions[c.id]) || ordered[0]);
-  }, [changes, focusId, decisions, goTo]);
+  }, [changes, hiddenSteps, focusId, decisions, goTo]);
+
+  // Turning a step off closes the popup if it was open on one of that step's
+  // undecided changes (that change is no longer applied).
+  useEffect(() => {
+    setMissed((current) => (current && current.change && hiddenSteps.has(stepOf(current.change))
+      && !decisionsRef.current[current.change.id] ? null : current));
+  }, [hiddenSteps]);
 
   useEffect(() => {
     if (!missed) return undefined;
@@ -708,7 +737,7 @@ export default function ReviewScreen() {
     const seg = segmentById(last.segmentId);
     if (!seg) return;
     const base = baseFor(seg);
-    const segChanges = syllableChanges(base, seg.tispell_output);
+    const segChanges = attributeChanges(syllableChanges(base, seg.tispell_output), seg.norm_changes);
     const local = {};
     for (const ch of segChanges) {
       const choice = last.decisions[`${seg.id}:${ch.origStart}`];
@@ -799,7 +828,7 @@ export default function ReviewScreen() {
         <div className="review-progress">
           {changes.length === 0
             ? "No spelling issues found"
-            : `${changes.length - openChanges.length} of ${changes.length} decided`}
+            : `${activeChanges.length - openChanges.length} of ${activeChanges.length} decided`}
         </div>
         {changes.length > 0 && (
           <div className="review-jump">
@@ -829,7 +858,7 @@ export default function ReviewScreen() {
           : "Hover a highlighted syllable to accept, keep or edit it. Keys: A accept, K keep, Enter next."}
       </p>
       {STEPS.some((st) => stepCounts[st.key]) && (
-        <div className="step-filter" role="group" aria-label="Show highlights from these steps">
+        <div className="step-filter" role="group" aria-label="Apply changes from these steps">
           {STEPS.map((st) => {
             const count = stepCounts[st.key] || 0;
             const on = !hiddenSteps.has(st.key);
@@ -840,7 +869,8 @@ export default function ReviewScreen() {
                 className={`step-chip step-${st.key}`}
                 aria-pressed={on}
                 disabled={count === 0}
-                title={count === 0 ? `${st.label}: nothing in this document` : `${on ? "Hide" : "Show"} ${st.label} highlights`}
+                title={count === 0 ? `${st.label}: nothing in this document`
+                  : on ? `Don't apply ${st.label} changes (keep the original text)` : `Apply ${st.label} changes`}
                 onClick={() => toggleStep(st.key)}
               >
                 <span className="step-dot" aria-hidden="true" />
@@ -873,11 +903,15 @@ export default function ReviewScreen() {
               const choice = decisions[`${seg.id}:${ch.origStart}`];
               if (choice) local[ch.origStart] = choice;
             }
+            const segManuals = manuals[seg.id] || [];
+            const applied = segChanges.filter((ch) => !hiddenSteps.has(stepOf(ch))
+              || local[ch.origStart] || segManuals.some((m) => m.origStart === ch.origStart));
             const pieces = decorateRuns(
-              segmentPieces(base, segChanges, local, manuals[seg.id], hints)
-                .map((pc) => (pc.kind !== "plain"
-                  ? { ...pc, hidden: hiddenSteps.has(stepOf(pc.change)) }
-                  : pc.hint && hiddenSteps.has(pc.hint.step) ? { ...pc, hint: null } : pc)));
+              segmentPieces(base, applied, local, manuals[seg.id], hints)
+                // Off-step changes still here were already decided: they keep their
+                // highlight so a change is never applied out of sight.
+                .map((pc) => (pc.kind === "plain" && pc.hint && hiddenSteps.has(pc.hint.step)
+                  ? { ...pc, hint: null } : pc)));
             return (
               <span key={seg.id} className="seg">
                 {pieces.map((piece, n) => (
@@ -960,7 +994,7 @@ export default function ReviewScreen() {
             {missed.change && (
               <div className="popover-choice">
                 <span className="popover-count">
-                  Change {changes.findIndex((c) => c.id === missed.change.id) + 1} of {changes.length}
+                  Change {activeChanges.findIndex((c) => c.id === missed.change.id) + 1} of {activeChanges.length}
                 </span>
                 <span className="tib">{missed.change.original}</span>
                 <span className="diff-arrow">→</span>
