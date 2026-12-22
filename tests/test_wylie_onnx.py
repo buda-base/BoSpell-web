@@ -77,3 +77,26 @@ def test_line_breaks_never_reach_the_model_and_are_kept():
     assert out == "aya\nbyb།\r\ncyc\n\n"
     assert seen == ["W:axa", "W:bxb", "W:cxc"]
     assert all("\n" not in s and "\r" not in s for s in seen)
+
+
+# ---- score(): which texts reach the model --------------------------------
+
+def _scorer(to_wy=lambda s: "W:" + s, to_bo=lambda w: w[2:]):
+    c = _ready(lambda ch: pytest.fail("score must not generate"), to_wy, to_bo)
+    seen = []
+    c._copy_logprob = lambda ws: seen.extend(ws) or [-1.0 * len(w) for w in ws]
+    return c, seen
+
+
+def test_score_sets_marks_aside_at_both_ends_and_keeps_order():
+    c, seen = _scorer()
+    assert c.score(["་ab།", "abc"]) == [-4.0, -5.0]
+    assert seen == ["W:ab", "W:abc"]
+
+
+def test_score_is_none_for_marks_only_failed_round_trip_or_too_long():
+    c, seen = _scorer()
+    assert c.score(["། །", "a" * 400, "ok"]) == [None, None, -4.0]
+    assert seen == ["W:ok"]
+    c, seen = _scorer(to_bo=lambda w: "DIFFERENT")
+    assert c.score(["abc"]) == [None] and seen == []

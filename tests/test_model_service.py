@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tispell.corrector import ModalCorrector
-from tispell.model_service import MAX_TEXT_CHARS, create_service
+from tispell.model_service import MAX_SCORE_TEXTS, MAX_TEXT_CHARS, create_service
 
 
 class StubModel:
@@ -19,6 +19,12 @@ class StubModel:
         if text == "boom":
             raise RuntimeError("model exploded")
         return {"corrected_text": text.replace("ཀ", "ག"), "confidence": None}
+
+    def score(self, texts):
+        self.calls.append(list(texts))
+        if texts == ["boom"]:
+            raise RuntimeError("model exploded")
+        return [None if t == "།" else -float(len(t)) for t in texts]
 
 
 @pytest.fixture
@@ -59,7 +65,8 @@ def test_refuses_to_start_without_a_token(model, token):
 def test_health_needs_no_key_and_shows_no_secret(client):
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "model_version": "stub-1", "model": "ready"}
+    assert r.json() == {"status": "ok", "model_version": "stub-1", "model": "stub-1",
+                        "model_status": "ready"}
 
 
 def test_bad_bodies_and_long_text(client, model):
@@ -106,3 +113,43 @@ def test_the_client_keeps_a_numeric_confidence(monkeypatch):
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json={"corrected_text": "x", "confidence": 0.5}))
     assert ModalCorrector("http://m.test", transport=transport).correct("x")["confidence"] == 0.5
+
+
+# ---- /score (BoCritic's fluency weigher) --------------------------------
+
+def test_scores_each_text_in_order_with_the_right_key(client, model):
+    r = client.post("/score", json={"texts": ["ཀཀ", "།", "ཀ"]}, headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == {"scores": [-2.0, None, -1.0], "model": "stub-1", "model_version": "stub-1"}
+    assert model.calls == [["ཀཀ", "།", "ཀ"]]
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
+def test_score_refuses_without_the_right_key(client, model, headers):
+    assert client.post("/score", json={"texts": ["ཀ"]}, headers=headers).status_code == 401
+    assert model.calls == []
+
+
+def test_score_limits_and_bad_bodies(client, model):
+    assert client.post("/score", json={"text": "ཀ"}, headers=AUTH).status_code == 422
+    too_many = {"texts": ["ཀ"] * (MAX_SCORE_TEXTS + 1)}
+    assert client.post("/score", json=too_many, headers=AUTH).status_code == 413
+    too_long = {"texts": ["ཀ" * (MAX_TEXT_CHARS + 1)]}
+    assert client.post("/score", json=too_long, headers=AUTH).status_code == 413
+    assert model.calls == []
+
+
+def test_score_failure_is_reported(client):
+    r = client.post("/score", json={"texts": ["boom"]}, headers=AUTH)
+    assert r.status_code == 500 and "model exploded" in r.json()["detail"]
+
+
+def test_a_model_without_scores_says_so():
+    class CorrectOnly:
+        model_version = "x"
+
+        def correct(self, text):
+            return {"corrected_text": text, "confidence": None}
+
+    c = TestClient(create_service(CorrectOnly(), "s3cret"))
+    assert c.post("/score", json={"texts": ["ཀ"]}, headers=AUTH).status_code == 501
