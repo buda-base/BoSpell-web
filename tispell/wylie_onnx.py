@@ -24,6 +24,7 @@ Configure with ``TISPELL_ONNX_DIR`` (path to the ``onnx-int8`` folder).
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import threading
@@ -53,6 +54,8 @@ MAX_LEN_FACTOR = 1.6
 # Wylie uses a space for the tsheg: do not penalise repeating it.
 REPETITION_PENALTY = 1.0
 BATCH_SIZE = 16
+# Scoring: the model was trained on pieces of at most 380 Wylie bytes.
+MAX_SCORE_WYLIE_BYTES = 380
 
 
 def split_edge(text: str):
@@ -138,6 +141,51 @@ class WylieOnnxCorrector:
             for i, ids in zip(idx, gen):
                 out[i] = self._tok.decode(ids, skip_special_tokens=True)
         return out  # type: ignore[return-value]
+
+    def _copy_logprob(self, wylie_texts: List[str]) -> List[float]:
+        """log10 probability that the model writes each text back unchanged.
+
+        One teacher-forced pass (no search): the text is both the input and the
+        target, and the per-byte log-probabilities (plus the end token) are
+        summed (the quantity BoCritic's ByT5 weigher uses).
+        """
+        import torch
+        start = self._model.config.decoder_start_token_id
+        out: List[float] = []
+        # One text per call: this ONNX export gives wrong log-probabilities when
+        # several texts share a batch (checked: scores change with the batch).
+        for wylie in wylie_texts:
+            labels = self._tok([wylie], return_tensors="pt")["input_ids"]
+            decoder_in = torch.cat([torch.full_like(labels[:, :1], start), labels[:, :-1]], dim=1)
+            with torch.no_grad():
+                logits = self._model(input_ids=labels, attention_mask=torch.ones_like(labels),
+                                     decoder_input_ids=decoder_in).logits
+            logp = torch.log_softmax(logits.float(), dim=-1)
+            out.append(float(logp.gather(-1, labels.unsqueeze(-1)).sum()) / math.log(10))
+        return out
+
+    # ---- scoring ---------------------------------------------------------
+    def _score_wylie(self, text: str) -> Optional[str]:
+        """The Wylie the model scores, or None if it cannot read the text."""
+        core = text.strip(TRAIL)
+        if not core:
+            return None                                  # only marks or space
+        wylie = self._to_wy(core)
+        if len(wylie.encode("utf-8")) > MAX_SCORE_WYLIE_BYTES:
+            return None                                  # longer than it was trained on
+        if self._to_bo(wylie) != core:
+            return None                                  # round trip not exact
+        return wylie
+
+    def score(self, texts: List[str]) -> List[Optional[float]]:
+        """For each text, the log10 probability the model leaves it unchanged
+        (higher = more fluent), or None when it cannot read it. Marks at either
+        end are set aside first, as BoCritic's ``ByT5Scorer`` does."""
+        self._ensure_loaded()
+        wylie = [self._score_wylie(t) for t in texts]
+        readable = [w for w in wylie if w is not None]
+        scores = iter(self._copy_logprob(readable) if readable else [])
+        return [None if w is None else next(scores) for w in wylie]
 
     # ---- the Corrector seam ----------------------------------------------
     def correct(self, text: str) -> Correction:

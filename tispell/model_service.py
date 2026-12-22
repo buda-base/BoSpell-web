@@ -7,7 +7,13 @@ without Modal::
     POST /          {"text": "..."}  ->  {"corrected_text": "...",
                                           "confidence": null,
                                           "model_version": "..."}
-    GET  /health                     ->  {"status": "ok", ...}   (no key needed)
+    POST /score     {"texts": [...]} ->  {"scores": [float | null, ...],
+                                          "model": "...", "model_version": "..."}
+    GET  /health                     ->  {"status": "ok", "model": "...", ...}   (no key needed)
+
+``/score`` gives, per text, the log10 probability that the model leaves it
+unchanged (BoCritic's fluency weigher calls it); ``null`` = the model cannot
+read that text.
 
 The request/response shape is exactly what ``ModalCorrector`` in
 ``tispell/corrector.py`` sends and reads, so the review tool needs only
@@ -20,7 +26,7 @@ from __future__ import annotations
 
 import hmac
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
@@ -32,10 +38,16 @@ log = logging.getLogger("tispell.model_service")
 # The review tool sends one segment (at most ~300 characters). Allow generous
 # headroom but refuse anything that would tie a container up for minutes.
 MAX_TEXT_CHARS = 5000
+# Texts per /score request (BoCritic sends at most 256).
+MAX_SCORE_TEXTS = 512
 
 
 class CorrectRequest(BaseModel):
     text: str
+
+
+class ScoreRequest(BaseModel):
+    texts: List[str]
 
 
 def create_service(corrector: Corrector, token: str) -> FastAPI:
@@ -60,7 +72,9 @@ def create_service(corrector: Corrector, token: str) -> FastAPI:
         return {
             "status": "ok",
             "model_version": getattr(corrector, "model_version", ""),
-            "model": getattr(corrector, "status", "unknown"),
+            # BoCritic stamps its results with this name.
+            "model": getattr(corrector, "model_version", ""),
+            "model_status": getattr(corrector, "status", "unknown"),
         }
 
     @app.post("/", dependencies=[Depends(require_token)])
@@ -80,5 +94,24 @@ def create_service(corrector: Corrector, token: str) -> FastAPI:
             "confidence": confidence,
             "model_version": getattr(corrector, "model_version", ""),
         }
+
+    @app.post("/score", dependencies=[Depends(require_token)])
+    def score(body: ScoreRequest) -> dict:
+        if not hasattr(corrector, "score"):
+            raise HTTPException(status_code=501, detail="This model does not give scores.")
+        if len(body.texts) > MAX_SCORE_TEXTS:
+            raise HTTPException(
+                status_code=413,
+                detail="%d texts; the limit is %d per request." % (len(body.texts), MAX_SCORE_TEXTS))
+        if any(len(t) > MAX_TEXT_CHARS for t in body.texts):
+            raise HTTPException(
+                status_code=413, detail="A text is over %d characters." % MAX_TEXT_CHARS)
+        try:
+            scores = corrector.score(body.texts)
+        except Exception as exc:  # noqa: BLE001 - report, never guess
+            log.exception("Model scoring failed")
+            raise HTTPException(status_code=500, detail="Model error: %s" % exc) from exc
+        version = getattr(corrector, "model_version", "")
+        return {"scores": scores, "model": version, "model_version": version}
 
     return app
