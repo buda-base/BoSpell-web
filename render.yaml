@@ -51,6 +51,9 @@ services:
         sync: false
       - key: TISPELL_MODEL_VERSION
         value: bo-spell-checker-byt5s-wylie-v11-onnx-int8
+      # Run BoOrtho's abbreviation, variant, archaic and particle steps.
+      - key: TISPELL_BOORTHO
+        value: "1"
 
   # --- Frontend (React, static) ---
   - type: web
